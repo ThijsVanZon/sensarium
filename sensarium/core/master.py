@@ -111,10 +111,10 @@ def identity():
 
 
 def finish(y, grid, windows, target_lufs, ceil_db):
-    """The master's last step: one gain that brings the loudest of the bar spans in windows to target_lufs, a knee over the last
-    1.4 dB below ceil_db (oversampled), and the limiter at ceil_db. The limiter takes some loudness back, so the gain is
-    measured again and the step made once more. Prints where the peaks were before the knee; returns the master, the gain it
-    used and the limiter's gain."""
+    """The master's last step: one gain that brings the loudest of the bar spans in windows to target_lufs, a knee from about
+    1.1 dB below ceil_db to 0.3 dB above it (oversampled), and the limiter at ceil_db. The limiter takes some loudness back,
+    so the gain is measured again and the step made once more. Prints where the peaks were before the knee; returns the master,
+    the gain it used and the limiter's gain."""
     loudest = lambda x: max(lufs(grid.seg(x, a, b)) for a, b in windows)
     c = dbg(ceil_db + 0.3)
 

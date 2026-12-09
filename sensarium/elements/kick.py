@@ -127,7 +127,8 @@ class Kick:
 
 def duck(parts, n, depth, tau=0.10, hold=0.02):
     """A gain that dips at each kick and comes back along an exponential, so the other voices breathe with the kick.
-    parts: what Kick.render(..., parts=True) returns. Under a big hit ('deep') the others stay back three times as long."""
+    parts: what Kick.render(..., parts=True) returns. A roll dips to 0.6 of depth, under a big hit ('deep') the others stay
+    back three times as long, and a 'closer' doesn't duck them."""
     g = np.ones(n)
     for t0, kind in zip(parts['onsets'], parts['kinds']):
         if kind == 'closer':
