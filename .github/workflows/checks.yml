@@ -1,0 +1,93 @@
+# Read-only checks, in the shape multi-repo-stack gives a lifecycle consumer (its docs/guide.md, "Hosted checks").
+# A pull request gets task evidence for its head commit. A push to dev gets a check record of the observed dev.
+# Neither is acceptance, and nothing here pushes, tags, comments, merges or changes settings.
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep checkouts byte-exact
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Read the shared source from the selector
+        id: shared
+        run: python -I -B -c "import json; s = json.load(open('candidate/multi-repo-stack.json', encoding='utf-8'))['shared']; print('repository=' + s['repository']); print('commit=' + s['commit'])" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.shared.outputs.repository }}
+          ref: ${{ steps.shared.outputs.commit }}
+          path: shared
+          persist-credentials: false
+      - name: Read the pstack pin from the shared selector
+        id: pstack
+        run: |
+          python -I -B - >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          pin = json.load(open("shared/multi-repo-stack.json", encoding="utf-8"))["pstack"]
+          print("repository=" + pin["repository"])
+          print("commit=" + pin["commit"])
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pstack.outputs.repository }}
+          ref: ${{ steps.pstack.outputs.commit }}
+          path: pstack
+          persist-credentials: false
+      - name: Install the pinned libraries
+        run: python -m pip install -r candidate/requirements.txt
+      - name: Preflight
+        run: |
+          mkdir evidence
+          python -I -B shared/mrs preflight --consumer candidate --pstack pstack --json | tee evidence/preflight.json
+      - name: Check the task branch against the target's current state
+        if: github.event_name == 'pull_request' && runner.os == 'Linux'
+        env:
+          TARGET: ${{ github.server_url }}/${{ github.repository }}.git
+          BRANCH: ${{ github.head_ref }}
+          BASE: ${{ github.base_ref }}
+          HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: python -I -B shared/mrs task check --repository "$TARGET" --checkout candidate --branch "$BRANCH" --commit "$HEAD_COMMIT" --base "$BASE"
+      - name: Suite on the pull request's head commit (task evidence)
+        if: github.event_name == 'pull_request'
+        working-directory: candidate
+        env:
+          MRS_EVIDENCE_FILE: ${{ github.workspace }}/evidence/task-suite.txt
+        run: python -I -B tests
+      - name: Exact-commit record of the target's observed dev
+        if: github.event_name == 'push'
+        env:
+          TARGET: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          python -I -B shared/mrs collect --repository "$TARGET" --pstack pstack --out evidence/record.json
+          cat evidence/record.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: checks-${{ matrix.os }}
+          path: evidence
+          if-no-files-found: error

@@ -5,5 +5,16 @@
   "shared": {
     "repository": "ThijsVanZon/multi-repo-stack",
     "commit": "639899472e94584b5146f0f19255ed5d52060d44"
+  },
+  "checks": {
+    "suite": {
+      "argv": ["python", "-I", "-B", "tests"],
+      "environments": ["linux", "windows"],
+      "evidence_required": true
+    }
+  },
+  "environments": {
+    "linux": {"os": "linux"},
+    "windows": {"os": "windows"}
   }
 }
