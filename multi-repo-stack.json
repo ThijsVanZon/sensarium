@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "repository": "ThijsVanZon/sensarium",
+  "applicability": "lifecycle",
+  "shared": {
+    "repository": "ThijsVanZon/multi-repo-stack",
+    "commit": "639899472e94584b5146f0f19255ed5d52060d44"
+  }
+}
