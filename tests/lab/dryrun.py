@@ -3,6 +3,7 @@ own in a temporary folder. Every check is kept with what it found, and `results.
 if any check fails. The declared check runs it (`tests/test_lab.py`); alone, run it with the checkout on PYTHONPATH.
 `--no-timing` leaves out the timing."""
 import ast
+import builtins
 import datetime
 import json
 import os
@@ -29,6 +30,11 @@ BRIEF = {'title': 'Nova', 'artist': 'Toy', 'prompt': 'a made-up kick', 'card': [
          'tempo': 164, 'patterns': {'eighths': 'X.X. X.X. X.X. X...', 'phrase': 'X... X... X..X X... | X... X... X... X.XX'}}
 HASH_1_1 = '2f90741ed88fe7f3a10fa1394518bef50b5a8b07d394ee5ff7172b38ff67723d'   # 1.1's row hash: BASE, no parent, no seed
 RESULTS = []
+
+
+def open(path, mode='r', **kw):
+    """Text as the files it edits hold it, on every OS: UTF-8, lines ending in LF."""
+    return builtins.open(path, mode, **kw) if 'b' in mode else builtins.open(path, mode, encoding='utf-8', newline='\n', **kw)
 NOTES = '''## Notes
 
 Size: `lab.py` is %d code lines, `lab_kick.py` %d.

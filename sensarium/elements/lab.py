@@ -823,10 +823,12 @@ class Lab:
             held = self._held(self._read()[0])
         except Exception:                              # the record cannot say: nothing is removed
             return
-        for n, fd in own.items():
+        for n, fd in list(own.items()):
+            path = os.path.join(self.folder, 'auditions', n)
             try:
-                if held.get(n, False) != files[n] and os.path.samestat(os.fstat(fd), os.stat(os.path.join(self.folder, 'auditions', n))):
-                    os.remove(os.path.join(self.folder, 'auditions', n))
+                if held.get(n, False) != files[n] and os.path.samestat(os.fstat(fd), os.stat(path)):
+                    os.close(own.pop(n))               # first: Windows removes no open file; the name still holds the inode
+                    os.remove(path)
             except FileNotFoundError:
                 pass
 
