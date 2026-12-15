@@ -1,6 +1,6 @@
 # sensarium
 
-The reusable core of a music production system in which agents write each track as Python, render it, measure it and deliver it, and a person, the producer, judges every render by ear. sensarium holds what every production reuses. The productions themselves live elsewhere, each in its own folder, and each names the sensarium release it renders with. `sensarium/core` is used by every production; `sensarium/elements` holds optional modules, one per element, each saying in its first line when to use it.
+The reusable core of a music production system in which agents write each track as Python, render it, measure it and deliver it, and a person, the producer, judges every render by ear. sensarium holds what every production reuses. The productions themselves live elsewhere, each in its own folder, and each names the sensarium release it renders with. `sensarium/core` is used by every production; `sensarium/elements` holds optional modules, one per element, each saying in its first line when to use it. A synthesised sound, such as a kick, is shaped in a Lab, `sensarium/elements/lab.py`: one folder per sound beside the productions, one record per sound, and a kind module, such as `sensarium/elements/lab_kick.py`, for what its kind plays and checks.
 
 ## Use it in a production
 
