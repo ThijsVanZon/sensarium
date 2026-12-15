@@ -1,7 +1,9 @@
 """Use when a production shapes a synthesised sound: one record per sound, `variants.py`, and the tests, checks, card,
 auditions, search, saves and locks of its variants. A test has no number; only the producer's save gives one. It names no
-kind: the kind module brings patterns, plan, measures and checks."""
+kind: the kind module brings patterns, plan, measures and checks. A sound's code is its `sound.py` and its `lib/`, which is
+all the fingerprint holds: as it renders, it reads nothing else."""
 import ast
+import contextlib
 import datetime
 import hashlib
 import importlib.metadata
@@ -21,15 +23,12 @@ from scipy import signal
 from sensarium.core.master import true_peak_db, write_mp3
 from sensarium.core.measure import lufs
 
-sys.dont_write_bytecode = True                         # sound.py and lib/ change in place: no cached bytecode outlives an edit
-
 SR = 48000
 NAMES = ('BRIEF', 'VARIANTS', 'TRUNK', 'RULES', 'LOG')
 LIBS = ('numpy', 'scipy', 'numba', 'llvmlite', 'soundfile', 'lameenc', 'pyloudnorm')
 TOL = 0.2                                              # dB: how close an A/B's two sides must be, on what is written
 LIMITS = dict(dc=1e-3, side_low_db=-20.0)              # Clean, for every sound: no DC; below 200 Hz the side this far under the mid
 _runtime = []                                          # what renders besides a sound's code: this file, python, LIBS
-_now, _libs = [None], set()                            # the code whose lib/ is imported now, and every lib/ put on sys.path
 
 
 class Refused(Exception):
@@ -55,6 +54,20 @@ def now():
 
 def vkey(v):
     return tuple(int(x) for x in v.split('.'))
+
+
+def plain(text):
+    """Text that goes into file names as it is: printable, 1 to 40 bytes, no space at its ends, and, read as a person reads
+    it (NFKC), none of / \\ : * ? " < > | , ( )."""
+    return isinstance(text, str) and text == text.strip() and 0 < len(text.encode()) <= 40 and text.isprintable() and not (
+        set(unicodedata.normalize('NFKC', text)) & set('/\\:*?"<>|,()'))
+
+
+def check_brief(B):
+    bad = [k for k in ('artist', 'title') if k in B and not plain(B[k])]
+    if bad:
+        raise Refused('the brief\'s %s: printable text of 1 to 40 bytes, with no / \\ : * ? " < > | , ( ) and no space at its '
+                      'ends: it goes into file names' % ' and '.join(bad))
 
 
 def check_settings(x, at='set'):
@@ -118,7 +131,7 @@ def difference(R, C):
 
 
 def clean(y):
-    """Clean, the part every sound has: no overs, no DC, mono below 200 Hz. A kind adds its own (a kick: steps, crackle)."""
+    """Clean, the part every sound has: no overs, no DC, mono below 200 Hz. A kind adds its own."""
     if np.abs(y).max() > 1.0:
         return 'Clean: an over, %.3f at sample %d' % (np.abs(y).max(), int(np.abs(y).max(1).argmax()))
     if np.abs(y.mean(0)).max() > LIMITS['dc']:
@@ -141,18 +154,31 @@ def codec_delay(_cache=[]):
     return _cache[0]
 
 
-def use(lib, f):
-    """Make code f, with its lib/ folder (or None), the one whose modules are imported: those of any other code, of any Lab,
-    leave sys.modules and sys.path first, so a sound renders with its own lib/ alone, whenever it imports."""
-    if _now[0] != (f, lib):
-        for m in [m for m, x in sys.modules.items() if any(os.path.abspath(getattr(x, '__file__', None) or os.sep).startswith(
-                os.path.join(d, '')) for d in _libs)]:
-            del sys.modules[m]
-        sys.path[:] = [p for p in sys.path if p not in _libs]
+def _within(module, d):
+    return any(p and os.path.abspath(p).startswith(os.path.join(d, ''))
+               for p in [getattr(module, '__file__', None), *(getattr(module, '__path__', None) or ())])
+
+
+@contextlib.contextmanager
+def use(lib):
+    """While a sound loads or renders: its lib/ (or None) first on sys.path and no cached bytecode read, so what runs is the
+    source the fingerprint holds. A module named as one in lib/ but imported from elsewhere (a track's own) is refused, as
+    either would stand in for the other. After, lib/'s modules leave sys.modules and sys.path, for no other code to find."""
+    names = {n[:-3] if n.endswith('.py') else n for n in os.listdir(lib)} if lib else set()
+    clash = sorted(n for n in names if n in sys.modules and not _within(sys.modules[n], lib))
+    if clash:
+        raise Refused('%s: imported in this process from outside the sound\'s lib/, which has its own; one would play the '
+                      'other\'s code: import a production\'s copy under another name' % ', '.join(clash))
+    prefix, sys.pycache_prefix = sys.pycache_prefix, os.devnull
+    sys.path[:0] = [lib] if lib else []
+    try:
+        yield
+    finally:
+        sys.pycache_prefix = prefix
         if lib:
-            _libs.add(lib)
-            sys.path.insert(0, lib)
-        _now[0] = (f, lib)
+            sys.path.remove(lib)
+            for m in [m for m, x in sys.modules.items() if _within(x, lib)]:
+                del sys.modules[m]
 
 
 def foreign(code):
@@ -217,8 +243,6 @@ class Lab:
         elif R != C:
             raise Refused('%s differs from the accepted copy: an edit made outside lab.py; restore() puts the copy back'
                           % difference(R, C))
-        if any('failed' in r['made'] for r in R['VARIANTS'].values()):
-            raise Refused('the record holds failed rows, from before tests: this lab.py does not open it')
         return R, sha(r)
 
     def _begin(self, base=None):
@@ -270,24 +294,23 @@ class Lab:
         return h.hexdigest()
 
     def _load(self, which):
-        """(fingerprint, sound module, kind module) of the working or an accepted code; an accepted code only under the lab.py,
-        python and libraries it was accepted with, so nothing, a track included, plays it otherwise."""
+        """(fingerprint, sound module, kind module) of an accepted code, only under the lab.py, python and libraries it was
+        accepted with, so nothing, a track included, plays it otherwise."""
         f = self.fingerprint(self._code(which))
-        if which != 'working' and f != which:
+        if f != which:
             raise Refused('the accepted code %s is not what runs: lab.py, python or a library differs from when it was accepted; '
                           'put them back (its lab.py is kept beside it, from this lab.py on; python and the libraries as '
                           'sensarium pins them), or accept() the change on a kind that has opened this code' % which[:7])
         d = self._dir(which)
         lib = os.path.abspath(os.path.join(d, 'lib')) if os.path.isdir(os.path.join(d, 'lib')) else None
-        use(lib, f)
         if (f, d) not in self._mods:
             mods = []
-            for name, path in (('sound', os.path.join(d, 'sound.py')),
-                               ('kind', self.kind_path if which == 'working' else os.path.join(d, 'kind.py'))):
-                spec = importlib.util.spec_from_file_location('lab_%s_%s' % (f[:12], name), path)
+            for name in ('sound', 'kind'):
+                spec = importlib.util.spec_from_file_location('lab_%s_%s' % (f[:12], name), os.path.join(d, name + '.py'))
                 mods.append(importlib.util.module_from_spec(spec))
-                mods[-1].lab_lib = lib, f
-                spec.loader.exec_module(mods[-1])
+                mods[-1].lab_lib = lib
+                with use(lib):
+                    spec.loader.exec_module(mods[-1])
             self._mods[f, d] = (f, *mods)
         return self._mods[f, d]
 
@@ -315,6 +338,7 @@ class Lab:
     @classmethod
     def new(cls, folder, kind, sound, brief, **kw):
         """A new instance, started clean from its brief; its code is accepted as it is."""
+        check_brief(brief)
         bad = foreign({'sound.py': open(sound, 'rb').read(), 'kind.py': open(kind, 'rb').read()})
         if bad:
             raise Refused('the code imports %s from outside its lib/, the standard library and LIBS, which no fingerprint holds'
@@ -330,26 +354,33 @@ class Lab:
         lab.note(R)
         return lab
 
-    def open(self, lab_py=None):
-        """Recover the record; on a machine kind that has not passed the accepted code, Unchanged runs first against that
+    def open(self):
+        """Recover the record. On a machine kind that has not passed the accepted code, Unchanged runs first against that
         kind's digests; then each track held renders its stem in its own process, which must equal its digest on this kind, or
         else the stem the code this kind last passed renders (as accept() does; a track not found stops work here), and is
-        logged; then every passing variant with no digest on this kind records its own. Returns what it did."""
+        logged. On a kind that has passed it, the newest saved variant renders its probe again, which sees a change outside
+        the fingerprint (a system library, the CPU). Then every saved variant with no digest on this kind records its own.
+        Returns what it did."""
         R, rev = self._read()
         acc, done, new = self.accepted(R), [], []
         if not self._passed(R):
-            held, stems = self._tracks(R)[0], {}
+            (held, mine), stems = self._tracks(R), {}
             fail = self._unchanged(R, acc)
-            gone = [p for p in held if not os.path.isfile(self._track(p))] if isinstance(held, dict) else []
+            gone = [p for p in held if not os.path.isfile(self._track(p))]
             if not fail and gone:
                 fail = '%s: not found; put it back, or drop it on a kind that has passed the accepted code' % ', '.join(gone)
-            if not fail and isinstance(held, dict):        # against this kind's digests, or the stems of the code it last passed
+            if not fail:                                   # against this kind's digests, or the stems of the code it last passed
                 last = next((e[2]['fp'] for e in reversed(R['LOG']) if e[1] == 'accepted' and e[2]['machine'] == self.machine), None)
-                stems, fail = self._stems(R, {p: self._track(p) for p in held}, acc, last, lab_py)
+                stems, fail = self._stems(R, {p: self._track(p) for p in held}, acc, last)
             if fail:
                 raise Refused('work stops on %s until you decide: %s' % (self.machine, fail))
-            new.append((now(), 'accepted', {'fp': acc, 'machine': self.machine, **({'tracks': stems} if isinstance(held, dict) else {})}))
-            done.append('Unchanged passed on %s' % self.machine)
+            new.append((now(), 'accepted', {'fp': acc, 'machine': self.machine, 'tracks': stems}))
+            done.append('Unchanged passed on %s%s' % (self.machine, self._moved(mine, stems)))
+        else:
+            v = next((v for v in reversed(R['VARIANTS']) if 'probe' in (self._digests(R, v) or {})), None)
+            if v and self._render_digests(R, v, acc, ['probe']) != {'probe': self._digests(R, v)['probe']}:
+                raise Refused('work stops on %s until you decide: %s renders differently on its probe with the accepted code, '
+                              'which this kind passed: something outside the fingerprint changed' % (self.machine, v))
         for v in R['VARIANTS']:
             made = R['VARIANTS'][v]['made']
             if 'digests' in made and self._digests(R, v) is None:
@@ -390,82 +421,71 @@ class Lab:
             if bad:
                 return 'Unchanged: %s differs on %s' % (v, ', '.join(bad))
 
-    def accept(self, tracks=(), drop=(), lab_py=None, base=None):
-        """Accept the working code: Unchanged against this kind's digests, then the stem of every track held and named, each
-        rendered in its own process: equal to its digest on this kind, or, where it has none or differs, to the stem the
-        accepted code renders under the lab.py, python and libraries it was accepted with (its lab.py kept beside it, or
-        given as lab_py). Only then the code, then its log entry, with every track held and its stem's digest on this kind.
-        With the code in force it records them. A track held stays held until dropped."""
+    def accept(self, tracks=(), drop=(), base=None):
+        """Accept the working code. It is written into accepted/ first, unreferenced, and what is checked is what is written:
+        Unchanged against this kind's digests, then the stem of every track held and named, each rendered in its own
+        process: equal to its digest on this kind, or, where it has none or differs, to the stem the accepted code renders
+        under the lab.py, python and libraries it was accepted with (its lab.py is kept beside it). Only then its log entry,
+        with every track held and its stem's digest on this kind; it says which stems moved. With the code in force it
+        records the stems. A track held stays held until dropped."""
         R, base = self._begin(base)
         acc, code = self.accepted(R), self._code('working')
-        same = self.fingerprint(code) == acc
-        if same and not tracks and not drop:
+        bad = foreign(code)
+        if bad:
+            raise Refused('the code imports %s from outside its lib/, the standard library and LIBS, which no fingerprint holds; '
+                          'the accepted code stays' % ', '.join(bad))
+        f = self.fingerprint(code)
+        if f == acc and not tracks and not drop:
             return 'the code is the accepted code'
-        if not self._passed(R) or any('digests' in r['made'] and self._digests(R, v) is None for v, r in R['VARIANTS'].items()):
+        if not self._passed(R) or any(self._digests(R, v) is None for v, r in R['VARIANTS'].items() if 'digests' in r['made']):
             raise Refused('open() first: on %s every saved variant holds its digests before code is accepted or a stem recorded'
                           % self.machine)
-        fail = None if same else self._unchanged(R, 'working')
-        if fail:
-            raise Refused(fail + '; the accepted code stays')
         held, mine = self._tracks(R)
         named, drops = {self._key(t): t for t in tracks}, [self._key(t) for t in drop]
-        if isinstance(held, list):                     # r5 held tracks by file name alone: each is named, or dropped, by its file
-            r5 = [n for n in held if n not in {os.path.basename(p) for p in list(named) + drops}]
-            if r5:
-                raise Refused('%s: held by name alone (r5): name its file in tracks, or drop it by its file; the accepted code '
-                              'stays' % ', '.join(r5))
-            held = {p: None for p in drops if os.path.basename(p) in held}
         if set(drops) - set(held) or set(drops) & set(named):
             raise Refused('%s: only a track held, and not named, is dropped; the accepted code stays' % ', '.join(drops))
         paths = {**{p: self._track(p) for p in held if p not in drops}, **named}
         gone = [p for p, t in paths.items() if not os.path.isfile(t)]
         if gone:
             raise Refused('%s: not found; put it back, or drop it; the accepted code stays' % ', '.join(gone))
-        if not same and foreign(code):
-            raise Refused('the code imports %s from outside its lib/, the standard library and LIBS, which no fingerprint holds; '
-                          'the accepted code stays' % ', '.join(foreign(code)))
-        stems, fail = self._stems(R, paths, 'working', None if same else acc, lab_py)
+        if f != acc:
+            self._write_code(code)
+            fail = self._unchanged(R, f)
+            if fail:
+                raise Refused(fail + '; the accepted code stays')
+        stems, fail = self._stems(R, paths, f, None if f == acc else acc)
         if fail:
             raise Refused(fail + '; the accepted code stays')
-        if self._code('working') != code:
-            raise Refused('the working code changed while it was checked; the accepted code stays')
-        f = self._write_code(code)
         R['LOG'].append((now(), 'accepted', {'fp': f, 'machine': self.machine, 'tracks': stems, **({'dropped': drops} if drops else {})}))
         self._commit(R, base)
-        moved = [p for p in stems if mine.get(p) not in (None, stems[p])]
-        return ('recorded the stems of %s%s' % (', '.join(stems), '; changed since their digest: ' + ', '.join(moved) if moved else '')
-                if same else 'accepted %s' % f[:7])
+        return ('recorded the stems of %s' % ', '.join(stems) if f == acc else 'accepted %s' % f[:7]) + self._moved(mine, stems)
 
-    def _stems(self, R, paths, new, old, lab=None):
-        """Each track's stem digest with code `new`, rendered in its own process (None: not found), and the first that is
-        neither its digest on this kind nor, where code `old` is named, the stem `old` renders under the lab.py, python and
-        libraries it was accepted with (its lab.py kept beside it, or `lab`)."""
+    @staticmethod
+    def _moved(mine, stems):
+        moved = [p for p in stems if mine.get(p) not in (None, stems[p])]
+        return '; changed since their digest: ' + ', '.join(moved) if moved else ''
+
+    def _stems(self, R, paths, new, old):
+        """Each track's stem digest with code `new`, rendered in its own process, and the first that is neither its digest on
+        this kind nor, where code `old` is named, the stem `old` renders under the lab.py, python and libraries it was
+        accepted with (its lab.py kept beside it)."""
         mine, stems = self._tracks(R)[1], {}
         for p, t in paths.items():
-            stems[p] = digest(self._stem(t, new)) if os.path.isfile(t) else None
-            if old is None or stems[p] is None or mine.get(p) == stems[p]:
-                continue
-            lab = lab or os.path.join(self._dir(old), 'lab.py')
-            if not (os.path.isfile(lab) and self.fingerprint(self._code(old), lab) == old):
-                return stems, ('%s: %s on %s, and code %s cannot run as it was accepted (its lab.py, python and libraries) to tell '
-                               'whether this code changes it: give lab_py, or put them back' % (
-                                   p, 'the stem differs from its digest' if p in mine else 'no stem digest', self.machine, old[:7]))
-            if digest(self._stem(t, old, lab)) != stems[p]:
+            stems[p] = digest(self._stem(t, new))
+            if old is not None and mine.get(p) != stems[p] and digest(
+                    self._stem(t, old, os.path.join(self._dir(old), 'lab.py'))) != stems[p]:
                 return stems, 'the stem of %s differs from that of code %s' % (p, old[:7])
         return stems, None
 
     def _tracks(self, R):
-        """The tracks held, by path from this folder, from the last acceptance (r5's: by name alone), and each one's newest
-        stem digest on this kind."""
-        held, mine = None, {}
+        """The tracks held, by path from this folder, from the last acceptance, and each one's newest stem digest on this
+        kind."""
+        held, mine = {}, {}
         for e in R['LOG']:
-            if e[1] == 'accepted' and isinstance(e[2].get('tracks'), list):           # r5: by name, and open() logged []
-                if not isinstance(held, dict):                                       # once held by path, a late r5 entry is not
-                    held = sorted(set(held or ()) | set(e[2]['tracks']))
-            elif e[1] == 'accepted' and 'tracks' in e[2]:
+            if e[1] == 'accepted' and isinstance(e[2].get('tracks'), dict):
                 held = e[2]['tracks']
                 mine.update({p: x for p, x in held.items() if x} if e[2]['machine'] == self.machine else {})
-        return {} if held is None else held, mine
+        return held, mine
 
     def _key(self, track):
         return os.path.relpath(os.path.abspath(track), os.path.abspath(self.folder)).replace(os.sep, '/')
@@ -503,8 +523,8 @@ class Lab:
     @staticmethod
     def _fn(sound, S):
         def render(plan, mute=None):
-            use(*sound.lab_lib)
-            return sound.render(S, plan, plan['mute'] if mute is None else mute)
+            with use(sound.lab_lib):
+                return sound.render(S, plan, plan['mute'] if mute is None else mute)
         return render
 
     def renderer(self, v, which='accepted'):
@@ -588,9 +608,11 @@ class Lab:
         for t in takes or {}:
             if t not in V or t == on:
                 raise Refused('takes %s: a source must be a saved variant and cannot be the parent' % t)
-        row_set = set_
-        for r in R['RULES']:
-            row_set = merge(r[4] or {}, row_set) if r[4] else row_set
+        defaults = {}
+        for i, r in enumerate(R['RULES']):             # oldest first, so a newer rule's default wins; a replaced rule is out
+            if r[4] and not any(x[3] == i for x in R['RULES'][i + 1:]):
+                defaults = merge(defaults, r[4])
+        row_set = merge(defaults, set_)
         check_settings(row_set)
         S = merge(self.settings(R, on), row_set)
         again = self._repeat(R, S)
@@ -671,10 +693,8 @@ class Lab:
         if 'failed' in e:
             raise Refused('test %s failed and is never saved: %s' % (e['hash'][:7], e['failed']))
         seen = unicodedata.normalize('NFKC', title) if isinstance(title, str) else ''      # as a person reads it
-        if title is not None and not (isinstance(title, str) and title == title.strip() and 0 < len(title.encode()) <= 40
-                                      and title.isprintable() and not set(seen) & set('/\\:*?"<>|,()') and not any(
-                                          c.isnumeric() for c in title + seen) and not re.search('[0-9a-f]{7}', seen, re.I)
-                                      and seen.casefold() not in {n.casefold() for n in self._names(R)}):
+        if title is not None and not (plain(title) and not any(c.isnumeric() for c in title + seen) and not re.search(
+                '[0-9a-f]{7}', seen, re.I) and seen.casefold() not in {n.casefold() for n in self._names(R)}):
             raise Refused('a title is printable text of 1 to 40 bytes, with no / \\ : * ? " < > | , ( ), no numeral, no 7 letters a test '
                           'hash could hold, not a pattern\'s name and no space at its ends: it goes into file names, where numbers are ids\' and Iterations\'')
         S, h = self._prepare(R, e['on'], e['set'], e.get('takes'))[2:]
@@ -712,13 +732,17 @@ class Lab:
         return self._commit(R, base)
 
     def rule(self, text, words, defaults=None, replaces=None, base=None):
+        """A rule of record, its defaults written into every new row but a copy; `replaces`: the index of a rule it ends."""
         R, base = self._begin(base)
+        if replaces is not None and replaces not in range(len(R['RULES'])):
+            raise Refused('rule %r: no such rule to replace' % (replaces,))
         check_settings(defaults or {})
         R['RULES'].append((now(), text, words, replaces, defaults))
         return self._commit(R, base)
 
     def brief_entry(self, base=None, **changes):
         R, base = self._begin(base)
+        check_brief(changes)
         if 'seed' in changes and R['VARIANTS']:
             raise Refused('the seed is fixed once 1.1 is made: a new origin is a new instance')
         R['BRIEF'].append({'at': now(), **changes})
@@ -726,12 +750,12 @@ class Lab:
 
     # ------------------------------------------------------------------ the card, auditions, search
     def card(self, R, on, renders):
-        """On `four`: loudness at the same peak and the brief's card rows, against the parent `on` and the newest Iteration."""
+        """On the first pattern after check: loudness at the same peak and the brief's card rows, against the parent `on` and the newest Iteration."""
         _, sound, kind = self._load(self.accepted(R))
         p, y = renders[self._patterns(self.brief(R), kind)[1][0]]
         nums = lambda y: {'loudness': round(float(lufs(y / np.abs(y).max())), 2),
                           **{c: round(float(kind.MEASURES[c](y, p)), 2) for c in self.brief(R).get('card', ()) if c in kind.MEASURES}}
-        out = {'this': nums(y), 'parts moved': 'n/a'}
+        out = {'this': nums(y)}
         for k, o in (('parent', on), ('newest Iteration', R['TRUNK'][-1][1] if R['TRUNK'] else None)):
             out[k] = nums(self._fn(sound, self.settings(R, o))(p)) if o else 'n/a'
         return out
@@ -771,66 +795,53 @@ class Lab:
         self._ready(R)
         key, S, _ = self._side(R, x)
         _, sound, kind = self._load(self.accepted(R))
-        B, files, claimed, fn = self.brief(R), {}, {}, self._fn(sound, S)
+        B, files, fn = self.brief(R), {}, self._fn(sound, S)
         try:
             for name, pat, loop in self._patterns(B, kind)[1:]:
                 y = self.master(fn(kind.plan(pat, B['tempo'], loop)))
                 for ext in self._formats(B):
-                    self._audition(R, self._name(R, key, tail=name), ext, files, claimed, lambda path: self._peak(path, y, ext))
+                    self._audition(R, self._name(R, key, tail=name), ext, files, lambda path: self._peak(path, y, ext))
             R['LOG'].append((now(), 'played', {'id': key, 'brief': len(R['BRIEF']), 'files': files}))
             self._commit(R, base)
         except BaseException:
-            self._unreported(files, claimed)
+            self._unreported(files)
             raise
-        finally:
-            for fd in claimed.values():
-                os.close(fd)
         return files
 
     @staticmethod
     def _held(R):
         return {n: h for e in R['LOG'] if e[1] in ('played', 'ab') for n, h in e[2]['files'].items()}
 
-    def _audition(self, R, name, ext, files, own, make):
-        """Claim a name in auditions/, make the file in a place of its own with make(path), which returns what the log keeps,
-        then write it into the claimed file: so no other call's file is written over, even if auditions/ is emptied meanwhile."""
-        n, fd = self._claim(R, name, ext)
-        own[n], files[n] = fd, None
-        with os.fdopen(fd, 'wb', closefd=False) as out, tempfile.TemporaryDirectory() as d:
-            kept = make(os.path.join(d, n))
-            out.write(self._get(os.path.join(d, n)))
-        files[n] = kept
-
-    def _claim(self, R, name, ext):
+    def _audition(self, R, name, ext, files, make):
         """<name>.<ext>, or <name> <k>.<ext> with the first k from 2 that names no file in auditions/ and none the log holds,
-        created there empty and held open for this call alone, until it ends: (the name, the open file). An audition is never written
-        over, renamed or moved, so a name once given keeps its sound."""
+        created there (never over another file), then written by make(path), which returns what the log keeps. An audition is
+        never written over, renamed or moved, so a name once given keeps its sound, even after auditions/ is emptied."""
         os.makedirs(os.path.join(self.folder, 'auditions'), exist_ok=True)
         held, k = self._held(R), 1
         while True:
             n = '%s.%s' % (name, ext) if k == 1 else '%s %d.%s' % (name, k, ext)
             try:
                 if n not in held:
-                    return n, os.open(os.path.join(self.folder, 'auditions', n), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    os.close(os.open(os.path.join(self.folder, 'auditions', n), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                    break
             except FileExistsError:
                 pass
             k += 1
+        files[n] = None
+        files[n] = make(os.path.join(self.folder, 'auditions', n))
 
-    def _unreported(self, files, own):
-        """After a call failed: each file it claimed is removed, unless the record holds it with what this call wrote, or
-        the name is now another call's file (each claim is still open, so its inode is not another file's)."""
+    def _unreported(self, files):
+        """After a call failed: each file it created is removed, unless the record holds it with what this call wrote."""
         try:
             held = self._held(self._read()[0])
         except Exception:                              # the record cannot say: nothing is removed
             return
-        for n, fd in list(own.items()):
-            path = os.path.join(self.folder, 'auditions', n)
-            try:
-                if held.get(n, False) != files[n] and os.path.samestat(os.fstat(fd), os.stat(path)):
-                    os.close(own.pop(n))               # first: Windows removes no open file; the name still holds the inode
-                    os.remove(path)
-            except FileNotFoundError:
-                pass
+        for n in files:
+            if held.get(n, False) != files[n]:
+                try:
+                    os.remove(os.path.join(self.folder, 'auditions', n))
+                except FileNotFoundError:
+                    pass
 
     def _peak(self, path, y, ext):
         """Write; refused with an over in what is written."""
@@ -850,7 +861,7 @@ class Lab:
         R, base = self._begin(base)
         self._ready(R)
         _, sound, kind = self._load(self.accepted(R))
-        B, files, claimed, keys, fns = self.brief(R), {}, {}, [], []
+        B, files, keys, fns = self.brief(R), {}, [], []
         for x in (a, b):
             key, S, k = self._side(R, x)
             keys.append(key)
@@ -864,16 +875,13 @@ class Lab:
             for name, pat, loop in self._patterns(B, kind)[1:]:
                 y, spans = self._line(fns[0], fns[1], kind, pat, B['tempo'], name)
                 for ext in self._formats(B):
-                    self._audition(R, self._name(R, *keys, tail='%s, %s-matched' % (name, B['level'])), ext, files, claimed,
+                    self._audition(R, self._name(R, *keys, tail='%s, %s-matched' % (name, B['level'])), ext, files,
                                    lambda path: self._matched(path, self.master(y), spans, ext, B['level'], dict(zip('AB', keys))))
             R['LOG'].append((now(), 'ab', {'pair': tuple(keys), 'also': list(also), 'brief': len(R['BRIEF']), 'level': B['level'], 'files': files}))
             self._commit(R, base)
         except BaseException:
-            self._unreported(files, claimed)
+            self._unreported(files)
             raise
-        finally:
-            for fd in claimed.values():
-                os.close(fd)
         return files
 
     @staticmethod

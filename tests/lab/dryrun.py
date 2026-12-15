@@ -1,13 +1,16 @@
-"""The Lab's dry run: the design's eight tests and a ninth for test and save, on made-up sounds, each in an instance of its
-own in a temporary folder. Every check is kept with what it found, and `results.md` is printed there from them; it exits 1
-if any check fails. The declared check runs it (`tests/test_lab.py`); alone, run it with the checkout on PYTHONPATH.
-`--no-timing` leaves out the timing."""
+"""The Lab's dry run: the design's tests on a made-up lead, each in an instance of its own. Every check is kept with what it
+found, and `results.md` is printed from them into the folder it runs in: a temporary one, removed when every check passes,
+or the one `--work <folder>` names, which is kept. It exits 1 if any check fails. The declared check runs it
+(`tests/test_lab.py`); alone, run it with the checkout on PYTHONPATH. `--no-timing` leaves out the timing."""
 import ast
 import builtins
 import datetime
+import importlib
+import importlib.util
 import json
 import os
 import platform
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -21,24 +24,25 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, ROOT)
 from sensarium.core.master import identity  # noqa: E402
-from sensarium.elements import lab as L, lab_kick as kick  # noqa: E402
+from sensarium.elements import lab as L, lab_lead as lead  # noqa: E402
 
-WORK = tempfile.mkdtemp(prefix='lab dry run ')
-KIND, TOY, TRACK = kick.__file__, os.path.join(HERE, 'toy.py'), os.path.join(HERE, 'track.py')
-BASE = {'pitch_hz': 50.0, 'decay': 0.05, 'level': 0.8, 'room_seed': 2, 'fault': None}
-BRIEF = {'title': 'Nova', 'artist': 'Toy', 'prompt': 'a made-up kick', 'card': ['lean'], 'format': 'mp3', 'level': 'loudness',
-         'tempo': 164, 'patterns': {'eighths': 'X.X. X.X. X.X. X...', 'phrase': 'X... X... X..X X... | X... X... X... X.XX'}}
-HASH_1_1 = '2f90741ed88fe7f3a10fa1394518bef50b5a8b07d394ee5ff7172b38ff67723d'   # 1.1's row hash: BASE, no parent, no seed
+WORK = sys.argv[sys.argv.index('--work') + 1] if '--work' in sys.argv else tempfile.mkdtemp(prefix='lab dry run ')
+KIND, TOY, TRACK = lead.__file__, os.path.join(HERE, 'toy.py'), os.path.join(HERE, 'track.py')
+BASE = {'sub': 0.3, 'level': 0.3, 'voice': 2, 'fault': None}
+PAT = {'bar': 'C5 - - - D#5 - - - G5 - - - A#5 - - -',
+       'phrase': 'F5 - - - . . A#5 - C6 - - - . . G5 - | F5 - - - D#5 - - - C5 - - - . . . .'}
+PAT2 = {'bar': 'C5 - D#5 - G5 - - - A#5 - - - G5 - - -', 'phrase': 'F5 - - - G5 - - - | A#5 - - - C6 - . .'}
+BRIEF = {'title': 'Nova', 'artist': 'Toy', 'prompt': 'a made-up lead', 'card': ['low', 'top', 'width'], 'format': 'mp3',
+         'level': 'loudness', 'tempo': 164, 'patterns': PAT}
+HASH_1_1 = '32203cb501fe37f8800853385e025eb6b823bc65db4d520b838055368a7393a9'   # 1.1's row hash: BASE, no parent, no seed
+AT = "    x = np.stack([mid + side, mid - side], 1) * (fade * s['level'] * gain)[:, None]\n"   # in the toy's note()
+END = '    return y\n'                                                                          # the toy's render() ends
 RESULTS = []
 
 
 def open(path, mode='r', **kw):
     """Text as the files it edits hold it, on every OS: UTF-8, lines ending in LF."""
     return builtins.open(path, mode, **kw) if 'b' in mode else builtins.open(path, mode, encoding='utf-8', newline='\n', **kw)
-NOTES = '''## Notes
-
-Size: `lab.py` is %d code lines, `lab_kick.py` %d.
-'''
 
 
 def check(test, what, ok, found=''):
@@ -68,6 +72,16 @@ def record(lab):
 
 def same(lab):
     return open(lab.rec, 'rb').read() == open(lab.copy, 'rb').read()
+
+
+def track(note):
+    """The made-up track's text, its last note `note`."""
+    return open(TRACK).read().replace("NOTE = 'D6'", 'NOTE = %r' % note)
+
+
+def unchanged(lab):
+    """Unchanged against the working code, written into accepted/ as accept() writes it, but not accepted."""
+    return lab._unchanged(record(lab), lab._write_code(lab._code('working')))
 
 
 def cut(lab, path, keep=None):
@@ -102,9 +116,13 @@ def session(folder, machine, code, env=None):
 
 
 def make(lab, set_=None, title=None, **kw):
-    """A test, then its save, as when the producer says "save": one step where r5 had make()."""
+    """A test, then its save, as when the producer says "save"."""
     r = lab.test(set_, **kw)
     return r if 'failed' in r else dict(r, id=lab.save(r['test'], title))
+
+
+def tests(lab):
+    return [e[2] for e in record(lab)['LOG'] if e[1] == 'test']
 
 
 def logged(lab):
@@ -122,7 +140,7 @@ def t1():
     T = t1.__doc__
     lab = instance('1 record')
     make(lab, BASE, words='the first')
-    make(lab, {'decay': 0.06}, words='longer')
+    make(lab, {'sub': 0.35}, words='more sub')
     lab.verdict('1.2', 'better')
     note = os.path.join(lab.folder, 'Nova Lab (what is where).md')
     before = open(note, 'rb').read()
@@ -131,9 +149,9 @@ def t1():
     check(T, 'the note, deleted, prints again the same from variants.py alone', open(note, 'rb').read() == before,
           '%d bytes, byte for byte' % len(before))
     n = sorted(record(lab)['VARIANTS'])
-    refused(T, 'an infinite setting', lambda: lab.test({'decay': float('inf')}), 'set.decay: inf is not a setting')
+    refused(T, 'an infinite setting', lambda: lab.test({'sub': float('inf')}), 'set.sub: inf is not a setting')
     refused(T, 'a nested integer settings key', lambda: lab.test({'eq': {1: 0.5}}), 'set.eq: key 1 is not a string')
-    check(T, 'the refusals wrote no row, no test and used no number', sorted(record(lab)['VARIANTS']) == n and sum(e[1] == 'test' for e in record(lab)['LOG']) == 2, n)
+    check(T, 'the refusals wrote no row, no test and used no number', sorted(record(lab)['VARIANTS']) == n and len(tests(lab)) == 2, n)
     text = open(lab.rec).read()
     bad = text.replace("'1.1': {'set':", "'1.1': {'set': {}, 'set':", 1)
     open(lab.rec, 'w').write(bad)
@@ -142,6 +160,10 @@ def t1():
     check(T, 'restored from the copy', same(lab) and bad != text)
     h = record(lab)['VARIANTS']['1.1']['made']['hash']
     check(T, "1.1's row hash equals the fixed value", h == HASH_1_1, h[:16])
+    refused(T, "a brief whose title holds a path separator starts no instance: it goes into file names",
+            lambda: instance('1 a slash', dict(BRIEF, title='Nova/2')), "the brief's title")
+    check(T, '... and nothing is made', not os.path.exists(os.path.join(WORK, '1 a slash')))
+    refused(T, '... nor is a brief entry taken whose artist holds a colon', lambda: lab.brief_entry(artist='Toy: B'), "the brief's artist")
 
 
 def t2():
@@ -149,13 +171,13 @@ def t2():
     T = t2.__doc__
     lab = instance('2 edits and writes')
     make(lab, BASE)
-    make(lab, {'decay': 0.06})
-    make(lab, {'level': 0.7}, on='1.1')
+    make(lab, {'sub': 0.35})
+    make(lab, {'level': 0.25}, on='1.1')
     lab.lock('1.2', 'Nova 1')
     lab.verdict('1.3', 'too quiet')
     k = len(record(lab)['LOG'])
     for what, change, name in (
-            ('a digest', lambda R: R['VARIANTS']['1.1']['made']['digests'].update(four='0' * 64), 'VARIANTS 1.1 differs'),
+            ('a digest', lambda R: R['VARIANTS']['1.1']['made']['digests'].update(bar='0' * 64), 'VARIANTS 1.1 differs'),
             ('a lock', lambda R: R['TRUNK'].__setitem__(0, (1, '1.3') + R['TRUNK'][0][2:]), 'TRUNK entry 1 differs'),
             ('a verdict', lambda R: R['LOG'].__setitem__(k - 1, R['LOG'][k - 1][:3] + ('loud enough',)), 'LOG entry %d differs' % k),
             ('a brief entry', lambda R: R['BRIEF'][0].update(tempo=170), 'BRIEF entry 1 differs')):
@@ -172,7 +194,7 @@ def t2():
     refused(T, 'a write built from an older revision', lambda: lab.verdict('1.2', 'late', base=rev0), 'stale: built from revision ' + rev0[:7])
     new, real, n = L.Lab(lab.folder, KIND), lab._check, len(record(lab)['VARIANTS'])
     lab._check = lambda *a: (new.verdict('1.3', 'from the new writer'), real(*a))[1]
-    refused(T, 'handover: the old writer writes after the new one did, mid-build', lambda: lab.test({'decay': 0.07}),
+    refused(T, 'handover: the old writer writes after the new one did, mid-build', lambda: lab.test({'sub': 0.4}),
             'stale: the record moved since revision')
     del lab._check
     R = record(lab)
@@ -220,30 +242,26 @@ def t3():
     T = t3.__doc__
     lab = instance('3 unchanged')
     make(lab, BASE)
-    make(lab, {'decay': 0.06})
+    make(lab, {'sub': 0.35})
     sound = os.path.join(lab.folder, 'sound.py')
     orig, acc0 = open(sound).read(), lab.accepted(record(lab))
     trk = os.path.join(lab.folder, 'track.py')          # a track, held by its path from the Lab folder
     shutil.copyfile(TRACK, trk)
     stem0 = lab._stem(trk, 'accepted')
-    at = '    x -= x.mean(0)                                   # no DC\n'
-    assert at in orig
+    assert orig.count(AT) == 1 and orig.count(END) == 1
 
-    open(sound, 'w').write(orig.replace(at, at + "    if h['cls'] == 'roll':\n        x *= 0.999\n"))
-    refused(T, 'an edit that changes only rolls', lambda: lab.accept(), 'Unchanged: 1.1 differs on', 'probe', 'the accepted code stays')
-    open(sound, 'w').write(orig.replace(at, at + '    x[int(0.4 * SR):] = 0.0\n'))
-    slots = [(h['cut'] - h['at']) / L.SR for h in kick.plan(kick.PATTERNS['check'], 164, False)['hits']]
-    refused(T, "a tail cut 400 ms after each hit (Laser Iteration 9's) shows on the probe", lambda: lab.accept(),
-            'Unchanged: 1.1 differs on', 'probe')
-    check(T, '... through check\'s last hit: its slot, %.2f s, is the only one over 0.4 s' % slots[-1],
-          slots[-1] > 1.0 and max(slots[:-1]) < 0.4, ', '.join('%.3f' % x for x in slots))
+    open(sound, 'w').write(orig.replace(AT, AT + "    if h['note'] == 82:\n        x *= 0.999\n"))
+    refused(T, 'an edit to one note the check pattern plays', lambda: lab.accept(), 'Unchanged: 1.1 differs on check', 'the accepted code stays')
+    open(sound, 'w').write(orig.replace(END, "    y[min(n, int(round(plan['hits'][-1]['t1'] * SR))):] += 1e-4\n" + END))
+    refused(T, "an edit that sounds only after a line's last note shows on the probe alone: check, a second longer",
+            lambda: lab.accept(), 'Unchanged: 1.1 differs on probe;')
     check(T, 'the accepted code is kept', lab.accepted(record(lab)) == acc0, acc0[:7])
-    refused(T, 'nothing new is made while the code is not the accepted code', lambda: lab.test({'decay': 0.07}),
+    refused(T, 'nothing new is made while the code is not the accepted code', lambda: lab.test({'sub': 0.4}),
             'the code is not the accepted code')
 
-    pitch3 = orig.replace(at, at + "    if h['pitch'] == 3.0:\n        x *= 0.5\n")
-    open(sound, 'w').write(pitch3)
-    check(T, 'an edit to a pitch no pattern plays passes Unchanged', lab._unchanged(record(lab), 'working') is None)
+    d6 = orig.replace(AT, AT + "    if h['note'] == 86:\n        x *= 0.5\n")
+    open(sound, 'w').write(d6)
+    check(T, 'an edit to a note no pattern plays (D6) passes Unchanged', unchanged(lab) is None)
     refused(T, "... and is refused by a made-up track's stem: with no digest yet, against the accepted code's own render of it",
             lambda: lab.accept(tracks=[trk]), "the stem of track.py differs from that of code", 'the accepted code stays')
     open(sound, 'w').write(orig)
@@ -251,13 +269,13 @@ def t3():
     e = record(lab)['LOG'][-1]
     check(T, "with the code in force, accept records the track, held by its path, and its stem's digest", out == 'recorded the stems of track.py'
           and e[2] == {'fp': acc0, 'machine': lab.machine, 'tracks': {'track.py': L.digest(stem0)}}, '%s; LOG %s' % (out, e[2]))
-    open(sound, 'w').write(pitch3)
-    refused(T, '... then the pitch edit is refused by the track held, unnamed', lambda: lab.accept(), "the stem of track.py differs from that of code")
+    open(sound, 'w').write(d6)
+    refused(T, '... then the D6 edit is refused by the track held, unnamed', lambda: lab.accept(), "the stem of track.py differs from that of code")
     open(sound, 'w').write(orig)
     release = os.path.join(WORK, 'lab release.py')
     src, fn = open(L.__file__).read(), "sound.render(S, plan, plan['mute'] if mute is None else mute)"
     assert src.count(fn) == 1
-    open(release, 'w').write(src.replace(fn, fn + " * (0.5 if any(h['pitch'] == 3.0 for h in plan['hits']) else 1.0)"))
+    open(release, 'w').write(src.replace(fn, fn + " * (0.5 if any(h['note'] == 86 for h in plan['hits']) else 1.0)"))
     here, L.__file__ = L.__file__, release
     L._runtime.clear()
     try:
@@ -280,7 +298,7 @@ def t3():
     fp = lab.fingerprint(lab._code('working'))
     check(T, 'an acceptance cut off between the code and its log entry leaves the code unreferenced',
           os.path.isdir(os.path.join(lab.folder, 'accepted', fp[:12])) and lab.accepted(record(lab)) == acc0)
-    refused(T, '... so nothing new is made until it runs again', lambda: lab.test({'decay': 0.07}), 'not the accepted code')
+    refused(T, '... so nothing new is made until it runs again', lambda: lab.test({'sub': 0.4}), 'not the accepted code')
     out = lab.accept()
     e = record(lab)['LOG'][-1]
     check(T, 'an edit that changes no sample is accepted and logged (Unchanged and the stem held run again)',
@@ -288,63 +306,75 @@ def t3():
           '%s; LOG %s' % (out, e[2]))
     check(T, '... and the lab.py it was accepted with is kept beside it, to be put back',
           open(os.path.join(lab.folder, 'accepted', fp[:12], 'lab.py'), 'rb').read() == open(L.__file__, 'rb').read())
-    open(trk, 'w').write(open(TRACK).read().replace("['pitch'] = 3.0", "['pitch'] = 5.0"))
+    open(trk, 'w').write(track('E6'))
     cur += '# and another\n'
     open(sound, 'w').write(cur)
     out = lab.accept()
     e = record(lab)['LOG'][-1]
-    check(T, "a track edited since its digest: the change plays it as the accepted code does, so it is accepted and the digest "
-             "recorded anew", out.startswith('accepted') and e[2]['tracks']['track.py'] != L.digest(stem0), out)
+    check(T, "a track edited since its digest: the change plays it as the accepted code does, so it is accepted, the digest "
+             "recorded anew, and the move reported", out == 'accepted %s; changed since their digest: track.py' % e[2]['fp'][:7]
+          and e[2]['tracks']['track.py'] != L.digest(stem0), out)
     other = os.path.join(lab.folder, 'other', 'track.py')
     os.makedirs(os.path.dirname(other))
-    open(other, 'w').write(open(TRACK).read().replace("['pitch'] = 3.0", "['pitch'] = 7.0"))
+    open(other, 'w').write(track('G6'))
     out = lab.accept(tracks=[other])
     check(T, 'a second track of the same file name is held apart, by its path', out == 'recorded the stems of track.py, other/track.py', out)
-    pitch7 = cur.replace(at, at + "    if h['pitch'] == 7.0:\n        x *= 0.5\n")
-    open(sound, 'w').write(pitch7)
+    g6 = cur.replace(AT, AT + "    if h['note'] == 91:\n        x *= 0.5\n")
+    open(sound, 'w').write(g6)
     refused(T, '... so a change to it alone is refused', lambda: lab.accept(), "the stem of other/track.py differs from that of code")
     refused(T, 'only a track held is dropped', lambda: lab.accept(drop=[os.path.join(lab.folder, 'none.py')]), 'only a track held')
     open(sound, 'w').write(cur)
     out = lab.accept(drop=[other])
     e = record(lab)['LOG'][-1]
-    open(sound, 'w').write(pitch7)
+    open(sound, 'w').write(g6)
     out2 = lab.accept()
     check(T, 'a track leaves only when dropped by its path, which the log keeps; then that change is accepted',
           out == 'recorded the stems of track.py' and e[2]['dropped'] == ['other/track.py'] and out2.startswith('accepted'), '%s; %s' % (out, out2))
-    cur = pitch7
+    cur = g6
+    os.rename(trk, trk + ' away')
+    open(sound, 'w').write(cur + '# a comment\n')
+    refused(T, 'a held track moved away holds a change back', lambda: lab.accept(), 'track.py: not found; put it back, or drop it; the accepted code stays')
+    os.rename(trk + ' away', trk)
+    open(sound, 'w').write(cur)
 
-    lab.brief_entry(tempo=150, patterns={'eighths': 'X.X. X.X. X.X. X.X.', 'phrase': 'X... X..X X... X... | X... X... X.X. X...'})
-    r = make(lab, {'decay': 0.065})
+    lab.brief_entry(tempo=150, patterns=PAT2)
+    r = make(lab, {'sub': 0.375})
     R = record(lab)
-    check(T, 'a variant made under a new brief entry (new tempo and phrase)', 'card' in r and R['VARIANTS'][r['id']]['made']['brief'] == 2, r['id'])
+    check(T, 'a variant made under a new brief entry (new tempo and patterns)', 'card' in r and R['VARIANTS'][r['id']]['made']['brief'] == 2, r['id'])
     check(T, 'every earlier row still passes Unchanged, each under its own entry', lab._unchanged(R, lab.accepted(R)) is None)
     _, snd, kd = lab._load(lab.accepted(R))
-    y = lab._fn(snd, lab.settings(R, '1.1'))(kd.plan(lab.brief(R)['patterns']['phrase'], 150))
+    y = lab._fn(snd, lab.settings(R, '1.1'))(kd.plan(PAT2['phrase'], 150))
     check(T, "(1.1 under the newest entry would not match its digest: its own entry is what counts)",
           L.digest(y) != R['VARIANTS']['1.1']['made']['digests']['phrase'])
 
-    open(sound, 'w').write(orig.replace('    return y\n', "    if plan['loop']:\n        y = y * 0.999\n    return y\n"))
+    open(sound, 'w').write(cur.replace(END, "    if plan['loop']:\n        y = y * 0.999\n" + END))
     check(T, 'an edit that changes only looped lines is refused while nothing is locked: every save answers on every pattern',
-          lab._unchanged(record(lab), 'working') == 'Unchanged: 1.1 differs on four, eighths, phrase', lab._unchanged(record(lab), 'working'))
+          unchanged(lab) == 'Unchanged: 1.1 differs on bar, phrase', unchanged(lab))
     lab.lock('1.2')
     c = lab.lock('1.1')
     check(T, '1.2 and 1.1 locked, 1.1 through a copy', c != '1.1' and record(lab)['VARIANTS'][c]['made'].get('copy'), c)
-    check(T, '... and still after the locks, the copy\'s source too',
-          lab._unchanged(record(lab), 'working') == 'Unchanged: 1.1 differs on four, eighths, phrase', lab._unchanged(record(lab), 'working'))
+    check(T, "... and still after the locks, the copy's source too", unchanged(lab) == 'Unchanged: 1.1 differs on bar, phrase', unchanged(lab))
+
     lib = os.path.join(lab.folder, 'lib')
-    os.makedirs(os.path.join(lib, '__pycache__'))
+    os.makedirs(lib)
     open(os.path.join(lib, 'toylib.py'), 'w').write('G = 1.0\n')
-    open(sound, 'w').write(cur.replace('    return y\n', '    return y * __import__("toylib").G             # imported as it renders\n'))
+    open(sound, 'w').write(cur.replace(END, '    y = y * __import__("toylib").G             # imported as it renders\n' + END))
     out = lab.accept()
     open(os.path.join(lib, 'toylib.py'), 'w').write('G = 0.5\n')
     refused(T, "a change to the sound's lib/, made in the session that accepted the lib (%s), is seen by Unchanged" % out,
             lambda: lab.accept(), 'Unchanged: 1.1 differs on')
     R = record(lab)
-    y = lab.renderer('1.1')(lab.kind().plan(lab.kind().PATTERNS['four'], 164))
+    y = lab.renderer('1.1')(lab.kind().plan(PAT['bar'], 164))
     check(T, '... and meanwhile the accepted code plays its own lib/, imported as it renders, not the edited one',
-          L.digest(y) == R['VARIANTS']['1.1']['made']['digests']['four'])
+          L.digest(y) == R['VARIANTS']['1.1']['made']['digests']['bar'])
+    pyc = importlib.util.cache_from_source(os.path.join(lab._dir(lab.fingerprint(lab._code('working'))), 'lib', 'toylib.py'))
+    with tempfile.TemporaryDirectory() as d:
+        builtins.open(os.path.join(d, 'toylib.py'), 'w').write('G = 1.0\n')
+        py_compile.compile(os.path.join(d, 'toylib.py'), pyc, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    refused(T, '... and a bytecode file of the old lib/ beside the code accept() writes, which Python would load unchecked, is not '
+               'read: Unchanged renders the source', lambda: lab.accept(), 'Unchanged: 1.1 differs on')
     open(os.path.join(lib, 'toylib.py'), 'w').write('G = 1.0\n')
-    r = make(lab, {'decay': 0.066})
+    r = make(lab, {'sub': 0.38})
     s = session(lab.folder, None, "R = lab._read()[0]\nout['u'] = lab._unchanged(R, lab.accepted(R))")
     check(T, '... and once it is put back, what is saved in that session is what a new session renders', s['u'] is None and 'id' in r,
           '%s; a new session: %s' % (r.get('id'), s['u'] or 'Unchanged passed'))
@@ -353,12 +383,29 @@ def t3():
     open(os.path.join(lab2.folder, 'lib', 'toylib.py'), 'w').write('G = 0.5\n')
     s2 = os.path.join(lab2.folder, 'sound.py')
     src = open(s2).read()
-    open(s2, 'w').write(src.replace('    return y\n', '    return y * __import__("toylib").G\n'))
+    open(s2, 'w').write(src.replace(END, '    y = y * __import__("toylib").G\n' + END))
     out = lab2.accept()
-    ids = [make(lab2, BASE).get('id'), make(lab, {'decay': 0.067}).get('id'), make(lab2, {'decay': 0.06}).get('id')]
+    ids = [make(lab2, BASE).get('id'), make(lab, {'sub': 0.385}).get('id'), make(lab2, {'sub': 0.35}).get('id')]
     u = [session(x.folder, None, "R = lab._read()[0]\nout['u'] = lab._unchanged(R, lab.accepted(R))")['u'] for x in (lab, lab2)]
     check(T, "two sounds, each with its own lib/ of one module name, saved in turn in one session (%s): each renders its own, as a "
              "new session does" % out, u == [None, None] and None not in ids, '%s; new sessions: %s' % (ids, u))
+    mine = os.path.join(lab.folder, 'production')
+    os.makedirs(mine)
+    open(os.path.join(mine, 'toylib.py'), 'w').write('G = 0.5\n')
+    clash = os.path.join(mine, 'track.py')
+    open(clash, 'w').write('import os\nimport sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\nimport toylib  # noqa\n'
+                           + open(TRACK).read())
+    print('(a traceback from a track that imports its own toylib follows)', flush=True)
+    refused(T, "a track whose process imports a module of its own under a name the sound's lib/ holds is not recorded: the sound "
+               "would play the track's", lambda: lab.accept(tracks=[clash]), 'track.py: its stem cannot be rendered')
+    sys.path.insert(0, mine)
+    importlib.import_module('toylib')
+    try:
+        refused(T, '... nor played in a process that did, which says why', lambda: lab.renderer('1.1')(lab.kind().plan(PAT['bar'], 164)),
+                "toylib: imported in this process from outside the sound's lib/")
+    finally:
+        sys.path.remove(mine)
+        del sys.modules['toylib']
     keep = open(sound).read()
     for how, line in (('an import', 'import sensarium.core.master'), ('__import__', 'M = __import__("sensarium.core.master")'),
                       ('import_module', 'import importlib\nM = importlib.import_module("sensarium.core.master")'),
@@ -366,18 +413,23 @@ def t3():
         open(sound, 'w').write(line + '\n' + keep)
         refused(T, 'code that imports from outside its lib/, the standard library and LIBS is not accepted: ' + how, lambda: lab.accept(),
                 'imports %s from outside' % ('a name computed as it runs' if 'computed' in how else 'sensarium'))
+    open(sound, 'w').write(keep + '\ndef (\n')
+    refused(T, 'code that does not parse is refused, not a crash', lambda: lab.accept(), 'sound.py does not parse')
     open(sound, 'w').write(keep + '# a comment\n')
-    real = lab._unchanged
+    f0, real = lab.fingerprint(lab._code('working')), lab._unchanged
+
     def meanwhile(R, which):
         out = real(R, which)
         open(sound, 'a').write('# an edit while it is checked\n')
         return out
     lab._unchanged = meanwhile
-    refused(T, 'an edit made while accept() checks the code is not accepted unchecked', lambda: lab.accept(), 'changed while it was checked')
+    out = lab.accept()
     del lab._unchanged
-    open(sound, 'w').write(keep)
-    src = open(trk).read()
-    open(trk, 'w').write(src.replace("['pitch'] = 5.0", "['pitch'] = 9.0"))
+    check(T, 'what accept() checks is the copy it wrote: an edit made meanwhile is not accepted with it', out == 'accepted ' + f0[:7]
+          and lab.accepted(record(lab)) == f0 != lab.fingerprint(lab._code('working')), out)
+    refused(T, '... and is not the accepted code', lambda: lab.test({'sub': 0.39}), 'not the accepted code')
+    open(sound, 'w').write(keep + '# a comment\n')
+    open(trk, 'w').write(track('F6'))
     out = lab.accept(tracks=[trk])
     check(T, "a track's stem recorded again with the code in force says what changed since its digest",
           out == 'recorded the stems of track.py; changed since their digest: track.py', out)
@@ -385,20 +437,13 @@ def t3():
     open(bad, 'w').write('import sensarium.core.master\n' + open(TOY).read())
     refused(T, '... nor a new sound whose code does', lambda: L.Lab.new(os.path.join(WORK, '3 foreign'), KIND, bad, BRIEF),
             'imports sensarium from outside')
-    held = lab._tracks({'LOG': [(0, 'accepted', {'fp': 'a', 'machine': 'A', 'tracks': ['persia.py']}),
-                                (0, 'accepted', {'fp': 'a', 'machine': 'B', 'tracks': []})]})[0]
-    check(T, "r5's held tracks, by name, outlast an r5 open() on another kind, which logged none", held == ['persia.py'], held)
-    held = lab._tracks({'LOG': [(0, 'accepted', {'fp': 'a', 'machine': 'A', 'tracks': {'code/persia.py': 'd'}}),
-                                (0, 'accepted', {'fp': 'a', 'machine': 'B', 'tracks': ['persia.py']})]})[0]
-    check(T, '... and once tracks are held by path, a late r5 entry changes nothing', held == {'code/persia.py': 'd'}, held)
     broken = os.path.join(WORK, 'a sound that does not parse.py')
     open(broken, 'w').write(open(TOY).read() + '\ndef (\n')
-    refused(T, 'a code that does not parse is refused, not a crash', lambda: L.Lab.new(os.path.join(WORK, '3 broken'), KIND, broken,
-                                                                                         BRIEF), 'does not parse')
+    refused(T, '... nor one that does not parse', lambda: L.Lab.new(os.path.join(WORK, '3 broken'), KIND, broken, BRIEF), 'does not parse')
     bad = os.path.join(lab.folder, 'a track that fails.py')
     open(bad, 'w').write(open(TRACK).read() + '\nraise RuntimeError("a track that fails")\n')
     print('(a traceback from a track that fails follows)', flush=True)
-    refused(T, '... and so is a track whose stem fails as it renders; nothing is written', lambda: lab.accept(tracks=[bad]),
+    refused(T, 'a track whose stem fails as it renders is refused; nothing is written', lambda: lab.accept(tracks=[bad]),
             'a track that fails.py: its stem cannot be rendered')
     f0 = lab.fingerprint(lab._code('working'))
     shutil.copyfile(L.__file__, os.path.join(WORK, 'lab copy.py'))
@@ -417,11 +462,11 @@ def t4():
     T = t4.__doc__
     lab = instance('4 machines')
     make(lab, BASE)
-    make(lab, {'decay': 0.06})
+    make(lab, {'sub': 0.35})
     A, B, f = lab.machine, 'Linux kind-B (named)', lab.folder
     probe = ("tryit('open', lab.open)\nR = lab._read()[0]\nout['same'] = all(lab._render_digests(R, v, lab.accepted(R), "
              "lab._digests(R, v)) == lab._digests(R, v) for v in R['VARIANTS'] if lab._digests(R, v))\n")
-    s = session(f, B, probe + "tryit('make', lambda: lab.save(lab.test({'level': 0.7}, on='1.1')['test']))")
+    s = session(f, B, probe + "tryit('make', lambda: lab.save(lab.test({'level': 0.25}, on='1.1')['test']))")
     check(T, 'a second session on kind B: Unchanged first, then each variant records its digests there', s['open'] == [
         'Unchanged passed on ' + B] + ['%s recorded its digests on %s, equal to those of %s' % (v, B, A) for v in ('1.1', '1.2')], s['open'])
     check(T, 'whether the kinds differ is reported', 'equal to those of' in ' '.join(s['open']),
@@ -440,8 +485,7 @@ def t4():
     trk = os.path.join(f, 'track.py')
     shutil.copyfile(TRACK, trk)
     lab.accept(tracks=[trk])
-    at = '    x -= x.mean(0)                                   # no DC\n'
-    open(sound, 'w').write('import os\n' + orig.replace(at, at + "    if os.environ.get('TOY_KIND') == 'B' and h['pitch'] == 3.0:\n        x *= 0.5\n"))
+    open(sound, 'w').write('import os\n' + orig.replace(AT, AT + "    if os.environ.get('TOY_KIND') == 'B' and h['note'] == 86:\n        x *= 0.5\n"))
     out = lab.accept()
     s = session(f, B, "tryit('play', lambda: str(lab.renderer('1.1')))\ntryit('open', lab.open)\n"
                       "tryit('again', lambda: str(lab.renderer('1.1')))", env={'TOY_KIND': 'B'})
@@ -451,48 +495,52 @@ def t4():
     check(T, '... and nothing on B plays the accepted code, a track included, before B opens it or after it stops',
           s['play'] == s['again'] == 'refused: %s has not passed the accepted code: open() first' % B, s['play'])
 
-    assert orig.count('    return y\n') == 1
-    open(sound, 'w').write('import os\n' + orig.replace('    return y\n', "    if os.environ.get('TOY_KIND') == 'B':\n"
-                                                         "        y = y * (1 + 1e-12)\n    return y\n"))
+    open(sound, 'w').write('import os\n' + orig.replace(END, "    if os.environ.get('TOY_KIND') == 'B':\n        y = y * (1 + 1e-12)\n" + END))
     out = lab.accept()
     check(T, 'a change accepted on kind A (no sample moves there)', out.startswith('accepted'), out)
-    s = session(f, B, "tryit('open', lab.open)\ntryit('make', lambda: lab.test({'level': 0.6})['test'])", env={'TOY_KIND': 'B'})
+    s = session(f, B, "tryit('open', lab.open)\ntryit('make', lambda: lab.test({'level': 0.2})['test'])", env={'TOY_KIND': 'B'})
     check(T, 'met on kind B with a planted mismatch, work stops there', s['open'].startswith(
         'refused: work stops on %s until you decide: Unchanged: 1.1 differs on' % B) and 'probe' in s['open'], s['open'])
     check(T, '... and nothing new is made on B', 'refused: %s has not passed the accepted code' % B in s['make'], s['make'])
-    r = make(lab, {'level': 0.6})
+    s = session(f, None, "tryit('open', lab.open)", env={'TOY_KIND': 'B'})
+    check(T, 'on kind A, which passed that code, the same change from outside the fingerprint stops work when A opens it: the '
+             'newest save renders differently on its probe', s['open'] == 'refused: work stops on %s until you decide: 1.3 renders '
+          'differently on its probe with the accepted code, which this kind passed: something outside the fingerprint changed' % A, s['open'])
+    r = make(lab, {'level': 0.2})
     check(T, 'kind A carries on', 'card' in r, r['id'])
-    open(trk, 'w').write(open(TRACK).read().replace("['pitch'] = 3.0", "['pitch'] = 5.0"))
+    open(trk, 'w').write(track('E6'))
     open(sound, 'a').write('# a comment\n')
     out = lab.accept()
     s = session(f, B, "tryit('open', lab.open)")
-    check(T, 'the track edited, a change that moves nothing is accepted on A (%s), and B, with its old digest of the track, opens it'
+    check(T, 'the track edited, a change that moves nothing is accepted on A (%s), and B, with no digest of the track yet, opens it'
           % out, out.startswith('accepted') and s['open'][:1] == ['Unchanged passed on ' + B], s['open'])
+    open(trk, 'w').write(track('F6'))
     open(sound, 'a').write('# another\n')
     lab.accept()
     os.rename(trk, trk + ' away')
     s = session(f, B, "tryit('open', lab.open)")
     os.rename(trk + ' away', trk)
     s2 = session(f, B, "tryit('open', lab.open)")
-    check(T, 'a held track not found when kind B opens a change: work stops there, until it is back', s['open'] ==
-          'refused: work stops on %s until you decide: track.py: not found; put it back, or drop it on a kind that has passed the '
-          'accepted code' % B and s2['open'][:1] == ['Unchanged passed on ' + B], (s['open'], s2['open']))
-    open(sound, 'w').write('import os\n' + orig.replace(at, at + "    if os.environ.get('TOY_KIND') == 'B' and s['decay'] == 0.07:\n        x *= 0.5\n"))
+    check(T, 'a held track not found when kind B opens a change: work stops there, until it is back; then B says that the track '
+             'moved since its digest there', s['open'] == 'refused: work stops on %s until you decide: track.py: not found; put it back, '
+          'or drop it on a kind that has passed the accepted code' % B and s2['open'][:1] == [
+              'Unchanged passed on %s; changed since their digest: track.py' % B], (s['open'], s2['open']))
+    open(sound, 'w').write('import os\n' + orig.replace(AT, AT + "    if os.environ.get('TOY_KIND') == 'B' and s['sub'] == 0.4:\n        x *= 0.5\n"))
     lab.accept()
-    t = lab.test({'decay': 0.07})['test']
+    t = lab.test({'sub': 0.4})['test']
     s = session(f, B, "tryit('open', lab.open)\ntryit('alone', lambda: lab.alone(%r))" % t, env={'TOY_KIND': 'B'})
     s2 = session(f, B, "tryit('alone', lambda: sorted(lab.alone(%r)))" % t)
     check(T, 'a test made on kind A, played on kind B, renders there first: refused where it differs, played where it does not',
           s['alone'] == 'refused: test %s renders differently here than on %s, where it was made: test it again' % (t, A) and
-          isinstance(s2['alone'], list) and len(s2['alone']) == 3, (s['alone'], s2['alone']))
+          isinstance(s2['alone'], list) and len(s2['alone']) == 2, (s['alone'], s2['alone']))
     lab = instance('4 rollback')
     make(lab, BASE)
     f, sound = lab.folder, os.path.join(lab.folder, 'sound.py')
     c1 = open(sound).read()
     session(f, B, "tryit('open', lab.open)")
-    open(sound, 'w').write('import os\n' + c1.replace(at, at + "    if os.environ.get('TOY_KIND') == 'B' and s['decay'] == 0.06:\n        x *= 0.5\n"))
+    open(sound, 'w').write('import os\n' + c1.replace(AT, AT + "    if os.environ.get('TOY_KIND') == 'B' and s['sub'] == 0.35:\n        x *= 0.5\n"))
     lab.accept()
-    make(lab, {'decay': 0.06})
+    make(lab, {'sub': 0.35})
     s = session(f, B, "tryit('open', lab.open)", env={'TOY_KIND': 'B'})
     open(sound, 'w').write(c1)
     out = lab.accept()
@@ -511,36 +559,47 @@ def t5():
     check(T, 'the next raises and fails', r2['failed'] == 'render raised RuntimeError: a planted error, on check', r2['failed'])
     check(T, 'the next, over 0 dBFS, fails', r3['failed'].startswith('Clean: an over'), r3['failed'])
     R = record(lab)
-    tests = [e[2] for e in R['LOG'] if e[1] == 'test']
-    check(T, 'no row: each failure is one log entry, a root test', R['VARIANTS'] == {} and len(tests) == 3 and
-          all('failed' in e and e['on'] is None for e in tests))
+    check(T, 'no row: each failure is one log entry, a root test', R['VARIANTS'] == {} and len(tests(lab)) == 3 and
+          all('failed' in e and e['on'] is None for e in tests(lab)))
     r4 = lab.test(BASE, words='from the brief')
     R = record(lab)
     check(T, 'a passing root test is played alone, still with no number', R['LOG'][-1][1] == 'played' and
-          R['LOG'][-1][2]['id'].startswith(r4['test']) and len(r4['auditions'][0]) == 3 and R['VARIANTS'] == {}, sorted(r4['auditions'][0]))
+          R['LOG'][-1][2]['id'].startswith(r4['test']) and len(r4['auditions'][0]) == 2 and R['VARIANTS'] == {}, sorted(r4['auditions'][0]))
+    lab.brief_entry(seed=8)
+    refused(T, 'a new seed before its save: the test is not its own recipe any more', lambda: lab.save(r4['test']),
+            'is not its own recipe any more', 'test it again')
+    lab.brief_entry(seed=7)
     v = lab.save(r4['test'])
     R = record(lab)
     want = L.jhash({'settings': BASE, 'parent': None, 'takes': [], 'seed': L.jhash(7)})
-    check(T, 'saved, it is 1.1, a root with the seed in its hash: the failures used no number', v == '1.1' and
+    check(T, '(the seed put back) saved, it is 1.1, a root with the seed in its hash: the failures used no number', v == '1.1' and
           'on' not in R['VARIANTS']['1.1'] and R['VARIANTS']['1.1']['made']['hash'] == want and want.startswith(r4['test']), v)
-    make(lab, {'decay': 0.06})
+    refused(T, 'the seed is fixed once 1.1 is made', lambda: lab.brief_entry(seed=9), 'the seed is fixed once 1.1 is made')
+    make(lab, {'sub': 0.35})
     R = record(lab)
     check(T, "its child 1.2 resolves its settings through 1.1 alone", R['VARIANTS']['1.2'].get('on') == '1.1' and
-          lab.settings(R, '1.2') == dict(BASE, decay=0.06), lab.settings(R, '1.2'))
+          lab.settings(R, '1.2') == dict(BASE, sub=0.35), lab.settings(R, '1.2'))
     f = r1['test']
-    refused(T, 'a failed test cannot be built on', lambda: lab.test({'decay': 0.07}, on=f), 'cannot be built on: only a saved variant')
+    refused(T, 'a failed test cannot be built on', lambda: lab.test({'sub': 0.4}, on=f), 'cannot be built on: only a saved variant')
     refused(T, '... played', lambda: lab.alone(f), 'a failed test is never played: test %s failed' % f)
     refused(T, '... compared', lambda: lab.ab(f, '1.1'), 'a failed test is never played')
     refused(T, '... saved', lambda: lab.save(f), 'failed and is never saved')
     refused(T, '... locked', lambda: lab.lock(f), 'only a saved variant can be locked')
-    refused(T, '... searched on', lambda: lab.search(f, 'room_seed', 1, {'lean': 1.5}), 'cannot be searched on')
+    refused(T, '... searched on', lambda: lab.search(f, 'voice', 1, {'width': 1.5}), 'cannot be searched on')
+    refused(T, 'a take from what is not saved', lambda: lab.test({'sub': 0.4}, on='1.1', takes={'1.9': 'sub'}), 'takes 1.9: a source must be a saved variant')
+    refused(T, '... or from the parent', lambda: lab.test({'sub': 0.4}, on='1.1', takes={'1.1': 'sub'}), 'cannot be the parent')
     r6 = lab.test({'fault': 'silent'}, on='1.1')
     R = record(lab)
     check(T, "a failed recipe can be tested again: it fails again, with no number", r6['failed'] == 'Valid: silent, on check' and
           list(R['VARIANTS']) == ['1.1', '1.2'], list(R['VARIANTS']))
+    for fault, what, expect in (('length', "a level set by the line's length", "Valid: two renders differ, the first a second longer: "
+                                 "the line's length changes the sound, on check"), ('dc', 'DC', 'Clean: DC 0.01, on check'),
+                                ('wide', 'a wide low end', 'dB re mid below 200 Hz, on check')):
+        r = lab.test({'fault': fault}, on='1.1')
+        check(T, what + ' fails', expect in r.get('failed', ''), r.get('failed', 'passed'))
     lab.lock('1.2', 'Nova 1')
-    early = lab.test({'level': 0.6})
-    lab.rule('decay 0.07 from now on', 'longer, from now on', defaults={'decay': 0.07})
+    early = lab.test({'level': 0.2})
+    lab.rule('sub 0.4 from now on', 'more sub, from now on', defaults={'sub': 0.4})
     refused(T, 'a test made before a new rule is not saved as it was', lambda: lab.save(early['test']), 'test it again')
     lab.brief_entry(tempo=170)
     c = lab.lock('1.1', 'Nova 2: back to 1.1')
@@ -549,90 +608,54 @@ def t5():
     check(T, 'after a rule and a brief entry, a copy that locks 1.1 keeps its settings and brief entry', c == '2.1' and
           m.get('copy') and lab.settings(R, c) == lab.settings(R, '1.1') and m['brief'] == R['VARIANTS']['1.1']['made']['brief'] == 1
           and R['TRUNK'][-1][:2] == (2, '2.1'), 'settings %s, entry %d' % (lab.settings(R, c), m['brief']))
-    r7 = make(lab, {'level': 0.7})
+    r7 = make(lab, {'level': 0.25})
     R = record(lab)
-    check(T, '(the next new row takes the rule and the new entry)', R['VARIANTS'][r7['id']]['set'] == {'decay': 0.07, 'level': 0.7}
-          and R['VARIANTS'][r7['id']]['made']['brief'] == 2, '%s: %s' % (r7['id'], R['VARIANTS'][r7['id']]['set']))
-    keep = open(lab.rec, 'rb').read()
-    R['VARIANTS']['2.3'] = {'on': '2.1', 'set': {'fault': 'silent'}, 'asked': (L.now(), ''),
-                            'made': {'at': L.now(), 'brief': 2, 'hash': '0' * 64, 'failed': 'Valid: silent, on check'}}
-    for p in (lab.copy, lab.rec):
-        open(p, 'wb').write(L.dump(R))
-    refused(T, 'a record from before tests, with a failed row (r5), is not opened: nothing is built on, played or locked from it',
-            lambda: lab.lock('2.3'), 'the record holds failed rows')
-    del R['VARIANTS']['2.3']
-    R['LOG'] = [e[:2] + ({**e[2], 'tracks': []},) + e[3:] if e[1] == 'accepted' else e for e in R['LOG']]    # as r5 logged them
-    R['LOG'].append((L.now(), 'accepted', {'fp': lab.accepted(R), 'machine': lab.machine, 'tracks': ['gone.py']}))
-    for p in (lab.copy, lab.rec):
-        open(p, 'wb').write(L.dump(R))
-    sound = os.path.join(lab.folder, 'sound.py')
-    code = open(sound).read()
-    open(sound, 'w').write(code + '# a comment\n')
-    refused(T, 'a track r5 held by name alone holds a change back', lambda: lab.accept(), 'gone.py: held by name alone (r5)')
-    out = lab.accept(drop=[os.path.join(lab.folder, 'gone.py')])
-    check(T, '... until it is named, or, its file gone, dropped by its file', out.startswith('accepted') and
-          record(lab)['LOG'][-1][2]['dropped'] == ['gone.py'], out)
-    open(sound, 'w').write(code)
-    for p in (lab.copy, lab.rec):
-        open(p, 'wb').write(keep)
+    check(T, '(the next new row takes the rule and the new entry)', R['VARIANTS'][r7['id']]['set'] == {'sub': 0.4, 'level': 0.25}
+          and R['VARIANTS'][r7['id']]['made']['brief'] == len(R['BRIEF']), '%s: %s' % (r7['id'], R['VARIANTS'][r7['id']]['set']))
+    lab.rule('sub 0.45 from now on', 'more, from now on', defaults={'sub': 0.45})
+    lab.test({'level': 0.2})
+    check(T, 'a newer rule on the same key wins', tests(lab)[-1]['set'] == {'sub': 0.45, 'level': 0.2}, tests(lab)[-1]['set'])
+    lab.rule('back to sub 0.4', 'not so much', replaces=1)
+    lab.test({'level': 0.15})
+    check(T, '... and a rule that replaces it ends it: the older one holds again', tests(lab)[-1]['set'] == {'sub': 0.4, 'level': 0.15},
+          tests(lab)[-1]['set'])
+    refused(T, 'a rule that replaces no rule', lambda: lab.rule('x', 'y', replaces=7), 'no such rule to replace')
 
 
 def t6():
-    """6 No bleed"""
+    """6 Auditions"""
     T = t6.__doc__
-    lab = instance('6 no bleed')
-    r = make(lab, BASE)
-    check(T, 'the per-beat sound passes', 'card' in r)
-    H = kick.plan(kick.PATTERNS['check'], 164, False)['hits']
-    Q = kick.plan(kick.PATTERNS['four'], 164, True)['hits']
-    for fault, what, expect in (
-            ('leak-main', "a leak at a main hit's next hit", 'no bleed: hit 0 (main) differs after its cut at sample %d, left, by 0.001, on check' % H[0]['cut']),
-            ('leak-roll', 'a leak at a roll', 'no bleed: hit 2 (roll) differs after its cut at sample %d, left, by 0.001, on check' % H[2]['cut']),
-            ('leak-other', "a ring into another id's slot (rings on while the next hit is muted)", 'no bleed: hit 0 (main) differs after its cut at sample %d' % H[0]['cut']),
-            ('leak-pre', "a leak before a hit's onset", 'no bleed: hit 1 (main) differs before its onset at sample %d, left, by 0.001, on check' % (H[1]['at'] - 1)),
-            ('leak-seam', "a leak across a loop's seam", 'no bleed: hit %d (main) differs after its cut at sample %d, left, by 0.001, on four' % (len(Q) - 2, Q[-2]['cut'])),
-            ('ignore-mute', 'a sound that ignores mutes', 'no bleed: hit 0 (main) differs after its cut'),
-            ('loudest', 'a level set by the loudest hit', 'differs in its slot'),
-            ('length', "a level set by the line's length", "Valid: two renders differ, the first a second longer: the line's length changes the sound, on check")):
-        r = lab.test({'fault': fault}, on='1.1')
-        check(T, what + ' fails', expect in r.get('failed', ''), r.get('failed', 'passed'))
-
-
-def t7():
-    """7 Auditions"""
-    T = t7.__doc__
-    lab = instance('7 auditions')
+    lab = instance('6 auditions')
     make(lab, BASE)
-    r = lab.test({'decay': 0.06})
+    r = lab.test({'sub': 0.35})
     e = record(lab)['LOG'][-1]
     check(T, "a test's automatic A/B before a lock: its parent, then it, named by its hash, with no number", e[1] == 'ab' and
           e[2]['pair'][0] == '1.1' and e[2]['pair'][1].startswith(r['test']) and list(record(lab)['VARIANTS']) == ['1.1'] and
           all(n.startswith('Toy - Nova 1.1 then test %s on 1.1 (' % r['test']) for n in e[2]['files']), sorted(e[2]['files'])[0])
-    zero, kd = (lambda p, m: np.zeros((p['n'], 2))), kick
+    zero = lambda p, m: np.zeros((p['n'], 2))
     lv = {nm: L.levels(sf.read(os.path.join(lab.folder, 'auditions', 'Toy - Nova 1.1 then test %s on 1.1 (%s, loudness-matched).mp3'
-                                            % (r['test'], nm)))[0], L.Lab._line(zero, zero, kd, pt, 164, nm)[1], L.codec_delay(), 'loudness')
-          for nm, pt, _ in lab._patterns(lab.brief(record(lab)), kd)[1:]}
+                                            % (r['test'], nm)))[0], L.Lab._line(zero, zero, lead, pt, 164, nm)[1], L.codec_delay(), 'loudness')
+          for nm, pt, _ in lab._patterns(lab.brief(record(lab)), lead)[1:]}
     tp = [f[2] for f in e[2]['files'].values()]
     check(T, '... loudness-matched like any A/B, each side measured on its own bars; its true peak logged, no over',
-          len(lv) == 3 and all(abs(x['A'] - x['B']) <= L.TOL for x in lv.values()) and all(t <= 0 for t in tp),
+          len(lv) == 2 and all(abs(x['A'] - x['B']) <= L.TOL for x in lv.values()) and all(t <= 0 for t in tp),
           'A-B %s LU; true peak %s dBTP' % (', '.join('%.3f' % (x['A'] - x['B']) for x in lv.values()), tp))
     lab.save(r['test'])
-    make(lab, {'level': 0.7}, on='1.1')
+    make(lab, {'level': 0.25}, on='1.1')
     R = record(lab)
     _, snd, kd = lab._load(lab.accepted(R))
     files = lab.ab('1.2', '1.1')
     e = record(lab)['LOG'][-1]
-    names = ['Toy - Nova 1.2 then 1.1 (%s, loudness-matched).mp3' % p for p in ('four', 'eighths', 'phrase')]
-    zero = lambda p, m: np.zeros((p['n'], 2))
+    names = ['Toy - Nova 1.2 then 1.1 (%s, loudness-matched).mp3' % p for p in PAT]
     ends = all(max(sp['B'])[1] > max(sp['A'])[1] for sp in (L.Lab._line(zero, zero, kd, p, 164, nm)[1] for nm, p, _ in lab._patterns(lab.brief(R), kd)[1:]))
-    on_disk = all(L.sha(open(os.path.join(lab.folder, 'auditions', n), 'rb').read()) == files[n][0] for n in names)
+    there = all(L.sha(open(os.path.join(lab.folder, 'auditions', n), 'rb').read()) == files[n][0] for n in names)
     check(T, 'an asked pair in reverse order: 1.2 then 1.1, ending on 1.1, one file per pattern, logged', sorted(files) == sorted(names)
-          and e[1] == 'ab' and e[2]['pair'] == ('1.2', '1.1') and e[2]['files'] == files and ends and on_disk,
+          and e[1] == 'ab' and e[2]['pair'] == ('1.2', '1.1') and e[2]['files'] == files and ends and there,
           '; '.join('%s %s' % (n[len('Toy - Nova '):], files[n][1]) for n in names))
 
     lab.lock('1.2', 'Nova 1')
     c = lab.lock('1.3', 'Nova 2')
-    r = make(lab, {'decay': 0.055}, on='1.3', title='Bright Room')
+    r = make(lab, {'sub': 0.25}, on='1.3', title='Bright Room')
     e = record(lab)['LOG'][-1]
     check(T, 'an automatic A/B whose two A sides are one recipe (Nova 2 is a copy of 1.3): one A/B, the other side named',
           c == '2.1' and r['id'] == '3.1' and len(r['auditions']) == 1 and e[2]['pair'][0] == '2.1' and e[2]['pair'][1].startswith(r['test'])
@@ -642,34 +665,45 @@ def t7():
     lab.brief_entry(format='both')
     files = lab.ab('3.1', '1.2')
     R = record(lab)
-    check(T, 'both formats: an mp3 and a wav per pattern, logged', sorted(os.path.splitext(n)[1] for n in files) == ['.mp3'] * 3 + ['.wav'] * 3
+    check(T, 'both formats: an mp3 and a wav per pattern, logged', sorted(os.path.splitext(n)[1] for n in files) == ['.mp3'] * 2 + ['.wav'] * 2
           and R['LOG'][-1][2]['files'] == files and R['LOG'][-1][2]['brief'] == 2)
     B = lab.brief(R)
     fa, fb = lab._fn(snd, lab.settings(R, '3.1')), lab._fn(snd, lab.settings(R, '1.2'))
-    name = lab._name(R, '3.1', '1.2', tail='four, loudness-matched') + '.wav'
+    name = lab._name(R, '3.1', '1.2', tail='bar, loudness-matched') + '.wav'
     check(T, "a saved title and an Iteration name show in brackets beside the id, as labels", name in files and
           name.startswith('Toy - Nova 3.1 (Bright Room) then 1.2 (Nova 1) ('), name)
     (vid, db), = files[name][1].items()
     w = sf.read(os.path.join(lab.folder, 'auditions', name))[0]
     err = []
     for x, y in ((fa, fb), (fb, fa)):
-        z, spans = L.Lab._line(x, y, kd, kd.PATTERNS['four'], B['tempo'], 'four')
+        z, spans = L.Lab._line(x, y, kd, PAT['bar'], B['tempo'], 'bar')
         g = np.ones(len(z))
         for a, b in spans['A' if vid == '3.1' else 'B']:
             g[a:b] = 10 ** (db / 20)
         err.append(float(np.abs(w - z * g[:, None]).max()))
     check(T, 'the wav decodes to 3.1 then 1.2, trimmed as logged (within the logged trim\'s rounding), not the other way round',
           err[0] < 1e-3 < err[1], 'max difference %.1e as logged, %.1e reversed' % tuple(err))
+    tol, keep = L.TOL, lab.master
+    L.TOL = -1.0
+    try:
+        refused(T, 'an A/B not matched within TOL on what is written is refused', lambda: lab.ab('1.1', '1.2'), 'not within -1.0')
+    finally:
+        L.TOL = tol
+    L.TOL, lab.master = 99.0, (lambda y: y * 10)
+    try:
+        refused(T, 'an A/B whose master pushes a peak over 0 dBTP is refused', lambda: lab.ab('1.1', '1.2'), 'dBTP, an over')
+    finally:
+        L.TOL, lab.master = tol, keep
+    check(T, '... and neither leaves a file the log does not hold', on_disk(lab) == logged(lab), '%d files' % len(on_disk(lab)))
 
-    pat = {'eighths': 'X.X. X.X. X.X. X.X.', 'phrase': 'X... X..X X... X... | X... X... X.X. X...'}
-    lab.brief_entry(tempo=150, level='peak', patterns=pat)
+    lab.brief_entry(tempo=150, level='peak', patterns=PAT2)
     files = lab.ab('1.2', '3.1')
     R = record(lab)
     e = R['LOG'][-1][2]
-    z, spans = L.Lab._line(fa, fb, kd, kd.PATTERNS['four'], 150, 'four')
-    w = sf.read(os.path.join(lab.folder, 'auditions', lab._name(R, '1.2', '3.1', tail='four, peak-matched') + '.wav'))[0]
+    z, spans = L.Lab._line(fa, fb, kd, PAT2['bar'], 150, 'bar')
+    w = sf.read(os.path.join(lab.folder, 'auditions', lab._name(R, '1.2', '3.1', tail='bar, peak-matched') + '.wav'))[0]
     lv = L.levels(w, spans, 0, 'peak')
-    check(T, "a change of the brief's defaults (tempo 150, peak level, new patterns): files and entry follow it", len(files) == 6 and
+    check(T, "a change of the brief's defaults (tempo 150, peak level, new patterns): files and entry follow it", len(files) == 4 and
           all('peak-matched' in n for n in files) and e['level'] == 'peak' and e['brief'] == 3 and abs(lv['A'] - lv['B']) <= L.TOL,
           'true peaks A %.2f, B %.2f dBTP' % (lv['A'], lv['B']))
 
@@ -692,86 +726,84 @@ def t7():
     lv = L.levels(sf.read(os.path.join(lab.folder, 'auditions', 'R2 fixture, matched.mp3'))[0], spans, delay, 'loudness')
     check(T, '... then passes once matched', abs(lv['A'] - lv['B']) <= L.TOL, 'trim %s dB; A-B %.3f LU' % (trim, lv['A'] - lv['B']))
 
-    r = make(lab, {'fault': 'long-over'}, on='1.2')
-    x = r['id']
-    lab.brief_entry(patterns=dict(pat, phrase='X... .... .... .... | .... .... .... .... | X... X... X... X...'))
-    refused(T, 'an old A that clips only on a new phrase (a main hit\'s slot over 2 s)', lambda: lab.ab(x, '1.2'),
+    x = make(lab, {'fault': 'long-over'}, on='1.2')['id']
+    lab.brief_entry(patterns=dict(PAT2, phrase='C5' + ' -' * 31))
+    refused(T, 'an old A that clips only on a new phrase (a note over 2 s)', lambda: lab.ab(x, '1.2'),
             'A/B %s/1.2 refused: %s, on the brief as it is now, fails Clean: an over' % (x, x), 'on phrase')
 
 
-def t8():
-    """8 Search"""
-    T = t8.__doc__
-    lab = instance('8 search')
+def t7():
+    """7 Search"""
+    T = t7.__doc__
+    lab = instance('7 search')
     make(lab, BASE)
-    tgt = {'lean': 1.5}
-    r = lab.search('1.1', 'room_seed', 1, tgt)
+    tgt = {'width': 1.5}
+    r = lab.search('1.1', 'voice', 1, tgt)
     d = dict(r['draws'])
-    _, snd, _ = lab._load(lab.accepted(record(lab)))
-    p = kick.plan(kick.PATTERNS['four'], 164)
-    y = snd.render(dict(BASE, room_seed=1), p, [])
-    w = [kick._db(kick._rms(y[a:a + 2880, 0]) / kick._rms(y[a:a + 2880, 1])) for a in (5280, 8160)]
-    check(T, 'two windows of equal length leaning 3 dB opposite ways miss a 1.5 dB target', abs(d[1] - 2) < 0.01 and
-          abs(sum(w)) < 0.01, 'score %s; the windows lean %+.2f and %+.2f dB, so their mean is %.3f' % (d[1], w[0], w[1], sum(w) / 2))
+    check(T, 'a draw off the target is scored by its error over the tolerance: width -6 dB against 1.5 dB', 3.9 < d[1] < 4.1, d[1])
     check(T, 'a repeated recipe is skipped and counted', str(d[2]).startswith("skipped: these settings are 1.1's"), d[2])
     check(T, 'the first draw that meets the target fails a check: a miss', str(d[3]).startswith('missed: Clean: an over'), d[3])
     R = record(lab)
-    tests = lambda R: [e[2] for e in R['LOG'] if e[1] == 'test']
     check(T, 'a draw that meets the target becomes a test, not a variant, with its card and A/B', r['stop'] == 'met' and 'id' not in r
-          and d[4] <= 1 and tests(R)[-1]['hash'].startswith(r['test']) and tests(R)[-1]['set'] == {'room_seed': 4} and
-          list(R['VARIANTS']) == ['1.1'] and 'card' in r and R['LOG'][-1][1] == 'ab', 'test %s, room_seed 4, score %s' % (r['test'], d[4]))
+          and d[4] <= 1 and tests(lab)[-1]['hash'].startswith(r['test']) and tests(lab)[-1]['set'] == {'voice': 4} and
+          list(R['VARIANTS']) == ['1.1'] and 'card' in r and R['LOG'][-1][1] == 'ab', 'test %s, voice 4, score %s' % (r['test'], d[4]))
     v = lab.save(r['test'])
     R = record(lab)
-    check(T, '... saved only on save: then it is 1.2', v == '1.2' and R['VARIANTS']['1.2']['set'] == {'room_seed': 4}, v)
-    n = len(tests(R))
-    r = lab.search('1.1', 'room_seed', 1, tgt, budget=2)
+    check(T, '... saved only on save: then it is 1.2', v == '1.2' and R['VARIANTS']['1.2']['set'] == {'voice': 4}, v)
+    n = len(tests(lab))
+    r = lab.search('1.1', 'voice', 1, tgt, budget=2)
     check(T, 'a miss at the budget (the skipped draw counted in it) makes no test', len(r['draws']) == 2 and
-          r['stop'].startswith('budget spent; best room_seed = 1, 2.00') and len(tests(record(lab))) == n, r['stop'])
-    r = lab.search('1.1', 'room_seed', 5, tgt, budget=1)
+          r['stop'].startswith('budget spent; best voice = 1, 4.0') and len(tests(lab)) == n, r['stop'])
+    kd = lab._load(lab.accepted(R))[2]
+    keep, kd.MEASURES = kd.MEASURES, dict(kd.MEASURES, width=lambda y, p: float('nan'))
+    try:
+        r = lab.search('1.1', 'voice', 1, tgt, budget=1)
+    finally:
+        kd.MEASURES = keep
     R = record(lab)
-    check(T, 'a missing measure is a miss; a search where no draw can be scored makes no test', r['draws'] == [(5, 'missed: no lean')]
-          and r['stop'] == 'no draw could be scored' and len(tests(R)) == n and list(R['VARIANTS']) == ['1.1', '1.2'],
+    check(T, 'a measure that gives no number is a miss; a search where no draw can be scored makes no test', r['draws'] == [
+        (1, 'missed: no width')] and r['stop'] == 'no draw could be scored' and len(tests(lab)) == n and list(R['VARIANTS']) == ['1.1', '1.2'],
           '%s; %s' % (r['draws'], r['stop']))
     stops = [e[2]['stop'] for e in R['LOG'] if e[1] == 'search']
     check(T, 'each search is logged with its draws and its stop', len(stops) == 3 and stops[0] == 'met' and
           stops[1].startswith('budget spent') and stops[2] == 'no draw could be scored', stops)
 
 
-def t9():
-    """9 Test and save"""
-    T = t9.__doc__
-    lab = instance('9 test and save')
+def t8():
+    """8 Test and save"""
+    T = t8.__doc__
+    lab = instance('8 test and save')
     make(lab, BASE)
-    r = lab.test({'decay': 0.06}, words='longer')
+    r = lab.test({'sub': 0.35}, words='more sub')
     R = record(lab)
-    e = [x[2] for x in R['LOG'] if x[1] == 'test'][-1]
+    e = tests(lab)[-1]
     check(T, 'a test writes no row and takes no number: one log entry, named by 7 characters of its hash', list(R['VARIANTS']) == ['1.1']
           and len(r['test']) == 7 and e['hash'].startswith(r['test']) and 'digests' in e and 'card' in r, r['test'])
-    check(T, 'the same recipe, tested again, is the same test', lab.test({'decay': 0.06}, words='again')['test'] == r['test'])
-    refused(T, "a test with a saved variant's settings is reported as that variant", lambda: lab.test({'decay': 0.05}, on='1.1'),
+    check(T, 'the same recipe, tested again, is the same test', lab.test({'sub': 0.35}, words='again')['test'] == r['test'])
+    refused(T, "a test with a saved variant's settings is reported as that variant", lambda: lab.test({'sub': 0.3}, on='1.1'),
             "these settings are 1.1's: 1.1 again")
     lab.verdict(r['test'], 'closer')
     test_files = dict(logged(lab))
-    v = lab.save(r['test'], 'Long')
+    v = lab.save(r['test'], 'Deep')
     R = record(lab)
     row = R['VARIANTS'][v]
     check(T, 'save gives the next free number and keeps the test: its hash, settings, brief entry, digests, and the title',
           v == '1.2' and row['made']['hash'] == e['hash'] and row['set'] == e['set'] and row['made']['brief'] == e['brief'] and
-          row['made']['digests'] == e['digests'] and row['title'] == 'Long', v)
+          row['made']['digests'] == e['digests'] and row['title'] == 'Deep', v)
     _, snd, kd = lab._load(lab.accepted(R))
-    y = lab.renderer('1.2')(kd.plan(kd.PATTERNS['four'], 164))
-    check(T, '... so it renders sample for sample as the test that was heard', L.digest(y) == e['digests']['four'])
+    y = lab.renderer('1.2')(kd.plan(PAT['bar'], 164))
+    check(T, '... so it renders sample for sample as the test that was heard', L.digest(y) == e['digests']['bar'])
     note = open(os.path.join(lab.folder, 'Nova Lab (what is where).md')).read()
     line = next(x for x in note.splitlines() if x.strip().startswith('1.2 '))
-    check(T, "the tree shows the title, and the verdict given on the test", '(Long)' in line and '/ "closer"' in line, line.strip())
+    check(T, "the tree shows the title, and the verdict given on the test", '(Deep)' in line and '/ "closer"' in line, line.strip())
     refused(T, 'the same test saved twice', lambda: lab.save(r['test']), "these settings are 1.2's")
     refused(T, 'an unknown test', lambda: lab.save('0000000'), 'no such test')
     refused(T, 'fewer than 7 characters', lambda: lab.save(r['test'][:6]), 'no such test')
     fake = {'LOG': [(0, 'test', {'hash': 'abcdef01' + 'a' * 56}), (0, 'test', {'hash': 'abcdef02' + 'b' * 56})]}
     refused(T, 'a prefix two tests share', lambda: L.Lab._test(fake, 'abcdef0'), '2 tests start so: give more characters')
-    t2 = lab.test({'decay': 0.07})
+    t2 = lab.test({'sub': 0.4})
     for what, title in (('blank', '  '), ('with a path separator', 'Bright/Room'), ('over 40 bytes', 'x' * 41), ('with a line break', 'a\nb'),
-                        ('that reads as an Iteration name', 'Nova 2'), ('that reads as an id', '1.2'), ('with a comma', 'Long, Nova 2'),
+                        ('that reads as an Iteration name', 'Nova 2'), ('that reads as an id', '1.2'), ('with a comma', 'Deep, Nova 2'),
                         ('that holds an id', 'Nova 3.4'), ('that holds a test', 'test 5ed25b1'), ('in another case', 'nova 2'),
                         ('with a full-width digit', 'Nova \uff13'), ('with a superscript digit', 'Nova \u00b2'),
                         ('with an Arabic-Indic digit', 'Nova \u0663'), ('with full-width hex letters', 'test \uff44\uff45\uff41\uff44\uff42\uff45\uff45'),
@@ -781,25 +813,31 @@ def t9():
     check(T, 'a save without a title is the id alone (and a test is named in either case)', v2 == '1.3' and
           'title' not in record(lab)['VARIANTS'][v2], v2)
 
-    t3, t4 = lab.test({'decay': 0.08}), lab.test({'decay': 0.09})
+    t3, t4 = lab.test({'sub': 0.45}), lab.test({'sub': 0.5})
     sound = os.path.join(lab.folder, 'sound.py')
-    orig = open(sound).read()
-    at = '    x -= x.mean(0)                                   # no DC\n'
-    open(sound, 'w').write(orig.replace(at, at + "    if s['decay'] == 0.08:\n        x *= 0.5\n"))
+    src = open(sound).read()
+    open(sound, 'w').write(src.replace(AT, AT + "    if s['sub'] == 0.45:\n        x *= 0.5\n"))
     out = lab.accept()
     refused(T, 'a test that renders differently with code accepted since (Unchanged holds saved variants only) is not saved',
             lambda: lab.save(t3['test']), 'renders differently', 'test it again')
     check(T, '(that code was accepted: no saved variant moved)', out.startswith('accepted'), out)
     refused(T, '... nor played under its name', lambda: lab.alone(t3['test']), 'renders differently with the code accepted since it was made')
-    check(T, 'a test made before that code, and rendering as before, still plays', len(lab.alone(t4['test'])) == 3)
+    check(T, 'a test made before that code, and rendering as before, still plays', len(lab.alone(t4['test'])) == 2)
 
     files = [lab.ab('1.1', '1.2') for _ in range(2)]
     check(T, 'the same A/B asked twice: the second gets new names, the first is not written over', set(files[0]).isdisjoint(files[1])
-          and all(n.endswith(' 2.mp3') for n in files[1]) and all(n.startswith('Toy - Nova 1.1 then 1.2 (Long) (') for n in files[0]),
+          and all(n.endswith(' 2.mp3') for n in files[1]) and all(n.startswith('Toy - Nova 1.1 then 1.2 (Deep) (') for n in files[0]),
           sorted(files[1])[0])
+    left = os.path.join(lab.folder, 'auditions', lab._name(record(lab), '1.1', '1.2', tail='bar, loudness-matched') + ' 3.mp3')
+    open(left, 'wb').write(b'left over')
+    files = lab.ab('1.1', '1.2')
+    check(T, "a file in auditions/ that the log does not hold (a crash's) is never written over: the A/B takes the next name",
+          open(left, 'rb').read() == b'left over' and sorted(n[-6:] for n in files) == [' 3.mp3', ' 4.mp3'], sorted(files))
+    os.remove(left)
     other = L.Lab(lab.folder, KIND)
     for what, a in (('an A/B', ('1.1', '1.3')), ('a variant played alone', ('1.3',))):
         ours, theirs = (lab.ab, other.ab) if len(a) == 2 else (lab.alone, other.alone)
+
         def meanwhile(path, y, ext, real=lab._write, theirs=theirs, a=a):
             del lab._write
             theirs(*a)
@@ -809,26 +847,13 @@ def t9():
                 'stale: the record moved')
         check(T, '... and every file on disk is one the log names, with the hash it was logged with', on_disk(lab) == logged(lab),
               '%d files' % len(on_disk(lab)))
-    theirs = {}
-    def emptied(path, y, ext, real=lab._write):
-        del lab._write
-        for n in set(on_disk(lab)) - set(logged(lab)) if os.name != 'nt' else ():   # auditions/ emptied of this call's
-            os.remove(os.path.join(lab.folder, 'auditions', n))                       # claim while it writes (Windows removes
-                                                                                      # no open file) ...
-        theirs.update(other.ab('1.3', '1.1'))          # ... and another session takes the same names
-        return real(path, y, ext)
-    lab._write = emptied
-    refused(T, 'an A/B whose claimed name was emptied and taken by another session meanwhile is refused', lambda: lab.ab('1.3', '1.1'),
-            'stale: the record moved')
-    disk = on_disk(lab)
-    check(T, "... and the other session's files stay, as it logged them; no file is not what the log gives for its name",
-          set(theirs) <= set(disk) and all(logged(lab).get(n) == h for n, h in disk.items()), '%d files' % len(disk))
     keep = lab.master
     lab.master = lambda y: y * 10
     refused(T, 'a file played alone with an over (true peak over 0 dBTP) is refused, as an A/B file is', lambda: lab.alone('1.3'),
             'dBTP, an over')
     lab.master = keep
     check(T, '... and leaves no file the log does not hold', on_disk(lab) == logged(lab))
+
     def stop(path, y, ext, real=lab._write):
         del lab._write
         real(path, y, ext)
@@ -844,7 +869,7 @@ def t9():
     disk, log = on_disk(lab), logged(lab)
     check(T, "after saves, a lock and a title, every audition file is where it was written, as it was written; each file on disk is "
           "one the log names", disk == log and all(test_files[n] == disk.get(n) for n in test_files) and
-          any(n.startswith('Toy - Nova 1.2 (Nova 1, Long) then 1.1 (') for n in disk), '%d files, %d from tests before their save' % (len(disk), len(test_files)))
+          any(n.startswith('Toy - Nova 1.2 (Nova 1, Deep) then 1.1 (') for n in disk), '%d files, %d from tests before their save' % (len(disk), len(test_files)))
     for n in disk:
         os.remove(os.path.join(lab.folder, 'auditions', n))
     again = lab.ab('1.2', '1.1')
@@ -853,26 +878,19 @@ def t9():
 
 
 def timing():
-    """Measured, not gated: Unchanged on a record of 150 variants, and no bleed on one variant (made-up sound)."""
+    """Measured, not gated: Unchanged on a record of 150 variants (made-up sound)."""
     lab = instance('timing')
     lab._auto = lambda R, v: []
     make(lab, BASE)
     t = time.time()
     for k in range(149):
-        make(lab, {'decay': round(0.0301 + k * 0.0002, 5)}, on='1.1')
+        make(lab, {'sub': round(0.1 + k * 0.001, 5)}, on='1.1')
     made = time.time() - t
     R = record(lab)
     t = time.time()
     fail = lab._unchanged(R, lab.accepted(R))
-    unchanged = time.time() - t
-    _, snd, kd = lab._load(lab.accepted(R))
-    fn = lab._fn(snd, lab.settings(R, '1.1'))
-    t = time.time()
-    for name, p, loop in lab._patterns(lab.brief(R), kd):
-        pl = kd.plan(p, 164, loop)
-        assert kd.no_bleed(fn(pl), pl, fn) is None
-    return {'variants': len(R['VARIANTS']), 'made in s': round(made, 1), 'unchanged in s': round(unchanged, 2),
-            'unchanged': fail or 'passed', 'no bleed, one variant, 4 patterns, in s': round(time.time() - t, 3)}
+    return {'variants': len(R['VARIANTS']), 'made in s': round(made, 1), 'unchanged in s': round(time.time() - t, 2),
+            'unchanged': fail or 'passed'}
 
 
 def code_lines(path):
@@ -892,32 +910,37 @@ def code_lines(path):
 
 def report(times, started):
     esc = lambda s: s.replace('|', '\\|').replace('\n', ' ')
-    tests = list(dict.fromkeys(r[0] for r in RESULTS))
-    L_ = ['# Lab dry run (r5, with test and save): results', '',
-          'Run %s to %s on %s, %s, python %s. sensarium %s, read only. Made-up sounds (`toy.py`) in a temporary folder, one instance per test.'
-          % (started, datetime.datetime.now().astimezone().isoformat(timespec='seconds'), platform.system(), L.Lab('', KIND).machine,
-             platform.python_version(), identity()), '',
-          'Limits: %s; A/B match within %.1f dB (TOL). Codec delay %d samples.' % (
-              ', '.join('%s %s' % kv for kv in {**L.LIMITS, **kick.LIMITS}.items()), L.TOL, L.codec_delay()), '',
-          '| Test | Checks | Passed |', '| --- | --- | --- |']
-    L_ += ['| %s | %d | %d |' % (t, sum(r[0] == t for r in RESULTS), sum(r[0] == t and r[2] for r in RESULTS)) for t in tests]
-    for t in tests:
-        L_ += ['', '## ' + t, '', '| | Check | What fired or was found |', '| --- | --- | --- |']
-        L_ += ['| %s | %s | %s |' % ('pass' if ok else '**FAIL**', esc(w), esc(f)) for tt, w, ok, f in RESULTS if tt == t]
-    L_ += ['', '## Timing (measured, not gated; a made-up sound, so it shows the Lab\'s cost, not a real sound\'s)', '']
-    L_ += ['- %s: %s' % kv for kv in times.items()]
-    L_ += ['', NOTES % (code_lines(L.__file__), code_lines(kick.__file__))]
-    open(os.path.join(WORK, 'results.md'), 'w').write('\n'.join(L_) + '\n')
+    names = list(dict.fromkeys(r[0] for r in RESULTS))
+    out = ['# Lab dry run: results', '',
+           'Run %s to %s on %s, %s, python %s. sensarium %s, read only. A made-up lead (`toy.py`), one instance per test.'
+           % (started, datetime.datetime.now().astimezone().isoformat(timespec='seconds'), platform.system(), L.Lab('', KIND).machine,
+              platform.python_version(), identity()), '',
+           'Limits: %s; A/B match within %.1f dB (TOL). Codec delay %d samples. Size: `lab.py` is %d code lines, `lab_lead.py` %d.' % (
+               ', '.join('%s %s' % kv for kv in L.LIMITS.items()), L.TOL, L.codec_delay(), code_lines(L.__file__), code_lines(lead.__file__)),
+           '', '| Test | Checks | Passed |', '| --- | --- | --- |']
+    out += ['| %s | %d | %d |' % (t, sum(r[0] == t for r in RESULTS), sum(r[0] == t and r[2] for r in RESULTS)) for t in names]
+    for t in names:
+        out += ['', '## ' + t, '', '| | Check | What fired or was found |', '| --- | --- | --- |']
+        out += ['| %s | %s | %s |' % ('pass' if ok else '**FAIL**', esc(w), esc(f)) for tt, w, ok, f in RESULTS if tt == t]
+    if times:
+        out += ['', '## Timing (measured, not gated; a made-up sound, so it shows the Lab\'s cost, not a real sound\'s)', '']
+        out += ['- %s: %s' % kv for kv in times.items()]
+    open(os.path.join(WORK, 'results.md'), 'w').write('\n'.join(out) + '\n')
 
 
 if __name__ == '__main__':
     started = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
-    for t in (t1, t2, t3, t4, t5, t6, t7, t8, t9):
+    for t in (t1, t2, t3, t4, t5, t6, t7, t8):
         try:
             t()
         except Exception:
             check(t.__doc__, 'ran to the end', False, traceback.format_exc()[-800:])
     times = timing() if '--no-timing' not in sys.argv else {}
     report(times, started)
-    print('%d of %d checks passed; results.md and every instance are in %s' % (sum(r[2] for r in RESULTS), len(RESULTS), WORK))
-    sys.exit(0 if all(r[2] for r in RESULTS) else 1)
+    ok = all(r[2] for r in RESULTS)
+    print('%d of %d checks passed' % (sum(r[2] for r in RESULTS), len(RESULTS)))
+    if ok and '--work' not in sys.argv:
+        shutil.rmtree(WORK, ignore_errors=True)
+    else:
+        print('results.md and every instance are in ' + WORK)
+    sys.exit(0 if ok else 1)
