@@ -812,8 +812,9 @@ def t9():
     theirs = {}
     def emptied(path, y, ext, real=lab._write):
         del lab._write
-        for n in set(on_disk(lab)) - set(logged(lab)):     # auditions/ emptied of this call's claim while it writes ...
-            os.remove(os.path.join(lab.folder, 'auditions', n))
+        for n in set(on_disk(lab)) - set(logged(lab)) if os.name != 'nt' else ():   # auditions/ emptied of this call's
+            os.remove(os.path.join(lab.folder, 'auditions', n))                       # claim while it writes (Windows removes
+                                                                                      # no open file) ...
         theirs.update(other.ab('1.3', '1.1'))          # ... and another session takes the same names
         return real(path, y, ext)
     lab._write = emptied
