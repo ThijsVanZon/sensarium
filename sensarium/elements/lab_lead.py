@@ -53,7 +53,7 @@ def low(y, plan):
 
 
 def top(y, plan):
-    """The share above 4 kHz, dB: where the drive's grit and the saws' edge are."""
+    """The share above 4 kHz, dB."""
     return _share(_band(y, 4000.0, 'hp'), y)
 
 

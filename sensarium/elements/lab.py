@@ -69,6 +69,8 @@ def check_brief(B):
     if bad:
         raise Refused('the brief\'s %s: printable text of 1 to 40 bytes, with no / \\ : * ? " < > | , ( ) and no space at its '
                       'ends: it goes into file names' % ' and '.join(bad))
+    if {'check', 'probe'} & set(B.get('patterns', {})):
+        raise Refused("the brief's patterns: check and probe are the kind's check and the Lab's probe; give it another name")
     for k, ok in (('level', ('loudness', 'peak')), ('format', ('mp3', 'wav', 'both'))):
         if k in B and B[k] not in ok:
             raise Refused('the brief\'s %s: one of %s' % (k, ', '.join(ok)))
@@ -218,13 +220,15 @@ def levels(d, spans, delay, level):
 
 
 class Lab:
+    pin = None                                         # in a stem's process, the code it checks (see the end of this file)
+
     def __init__(self, folder, kind, machine=None, master=None):
         self.folder, self.kind_path = folder, os.path.abspath(kind)
         self.rec, self.copy = os.path.join(folder, 'variants.py'), os.path.join(folder, 'accepted', 'variants.py')
         if machine is None:
             import llvmlite.binding as ll
             machine = '%s %s' % (platform.system(), ll.get_host_cpu_name())
-        self.machine, self.master, self._mods, self._probed, self.pin = machine, master or (lambda y: y), {}, False, None
+        self.machine, self.master, self._mods, self._probed = machine, master or (lambda y: y), {}, False
 
     # ------------------------------------------------------------------ files, record and its write order
     def _put(self, path, data):                       # the one place that writes; a test cuts it off
@@ -360,6 +364,9 @@ class Lab:
     def new(cls, folder, kind, sound, brief, **kw):
         """A new instance, started clean from its brief; its code is accepted as it is."""
         check_brief(brief)
+        miss = [k for k in ('artist', 'title', 'tempo', 'level', 'format') if k not in brief]
+        if miss:
+            raise Refused('the brief has no %s, which the Lab reads; nothing is made' % ', '.join(miss))
         dump({'BRIEF': [brief], 'VARIANTS': {}, 'TRUNK': [], 'RULES': [], 'LOG': []})      # refused before anything is made
         bad = foreign({'sound.py': open(sound, 'rb').read(), 'kind.py': open(kind, 'rb').read()})
         if bad:
@@ -459,6 +466,7 @@ class Lab:
         if not self._passed(R) or any(self._digests(R, v) is None for v, r in R['VARIANTS'].items() if 'digests' in r['made']):
             raise Refused('open() first: on %s every saved variant holds its digests before code is accepted or a stem recorded'
                           % self.machine)
+        self._probe(R)
         held, mine = self._tracks(R)
         named, drops = {self._key(t): t for t in tracks}, [self._key(t) for t in drop]
         if set(drops) - set(held) or set(drops) & set(named):
@@ -834,15 +842,15 @@ class Lab:
         return {n: h for e in R['LOG'] if e[1] in ('played', 'ab') for n, h in e[2]['files'].items()}
 
     def _audition(self, R, name, ext, files, make):
-        """<name>.<ext>, or <name> <k>.<ext> with the first k from 2 that names no file in auditions/ and none the log holds,
+        """<name>.<ext>, or <name> <k>.<ext> with the first k from 2 that names no file in auditions/ and none the log holds, in any case,
         created there (never over another file), then written by make(path), which returns what the log keeps. An audition is
         never written over, renamed or moved, so a name once given keeps its sound, even after auditions/ is emptied."""
         os.makedirs(os.path.join(self.folder, 'auditions'), exist_ok=True)
-        held, k = self._held(R), 1
+        held, k = {n.casefold() for n in self._held(R)}, 1
         while True:
             n = '%s.%s' % (name, ext) if k == 1 else '%s %d.%s' % (name, k, ext)
             try:
-                if n not in held:
+                if n.casefold() not in held:
                     os.close(os.open(os.path.join(self.folder, 'auditions', n), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
                     break
             except FileExistsError:
@@ -1007,9 +1015,9 @@ class Lab:
 
 if __name__ == '__main__' and sys.argv[1] == 'stem':     # a track's stem(lab), in a process of its own
     track, folder, kind, machine, which, out = sys.argv[2:]
+    from sensarium.elements import lab as installed
+    Lab.pin = installed.Lab.pin = which                # every Lab in it plays the code it checks, the track's own included
     spec = importlib.util.spec_from_file_location('track', track)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    lab = Lab(folder, kind, machine)
-    lab.pin = which                                    # every render in it plays the code it checks, named or not
-    np.save(out, mod.stem(lab))
+    np.save(out, mod.stem(Lab(folder, kind, machine)))

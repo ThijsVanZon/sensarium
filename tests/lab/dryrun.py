@@ -166,6 +166,9 @@ def t1():
     refused(T, '... nor is a brief entry taken whose artist holds a colon', lambda: lab.brief_entry(artist='Toy: B'), "the brief's artist")
     refused(T, '... or whose pattern name holds a path', lambda: lab.brief_entry(patterns={'x/../../escape': 'C5 - - -'}),
             "the brief's pattern 'x/../../escape'")
+    for n in ('check', 'probe'):
+        refused(T, '... or that names a pattern %s, which is the kind\'s or the Lab\'s' % n, lambda: lab.brief_entry(patterns={n: 'C5 - - -'}),
+                "the brief's patterns: check and probe")
     refused(T, '... or whose level is not one by name', lambda: lab.brief_entry(level='loud'), "the brief's level: one of loudness, peak")
     refused(T, '... or whose format is not one by name', lambda: lab.brief_entry(format='../x'), "the brief's format: one of mp3, wav, both")
     keep = open(lab.rec, 'rb').read()
@@ -177,6 +180,11 @@ def t1():
     refused(T, '... nor does an instance start from a brief with a numpy tempo', lambda: instance('1 numpy', dict(BRIEF, tempo=np.float64(150))),
             'would not read back')
     check(T, '... and nothing is made', not os.path.exists(os.path.join(WORK, '1 numpy')))
+    refused(T, '... nor from a brief without a title, which the Lab reads', lambda: instance('1 no title', {k: v for k, v in BRIEF.items()
+                                                                                                         if k != 'title'}), 'the brief has no title')
+    check(T, '... and nothing is made', not os.path.exists(os.path.join(WORK, '1 no title')))
+    err = attempt(lambda: L.Lab.new(lab.folder, KIND, TOY, BRIEF))
+    check(T, 'a new instance in a folder that holds one is refused, and its record is as it was', err and open(lab.rec, 'rb').read() == keep, err)
 
 
 def t2():
@@ -282,6 +290,11 @@ def t3():
     check(T, 'an edit to a note no pattern plays (D6) passes Unchanged', unchanged(lab) is None)
     refused(T, "... and is refused by a made-up track's stem: with no digest yet, against the accepted code's own render of it",
             lambda: lab.accept(tracks=[trk]), "the stem of track.py differs from that of code", 'the accepted code stays')
+    own = os.path.join(lab.folder, 'own.py')
+    open(own, 'w').write('import os\nfrom sensarium.elements.lab import Lab\n' + track('D6').replace(
+        'def stem(lab):\n', 'def stem(given):\n    lab = Lab(os.path.dirname(os.path.abspath(__file__)), %r)\n' % KIND))
+    refused(T, '... as by one that renders through a Lab of its own, as a draft does, not through the one it is given',
+            lambda: lab.accept(tracks=[own]), "the stem of own.py differs from that of code", 'the accepted code stays')
     open(sound, 'w').write(orig)
     out = lab.accept(tracks=[trk])
     e = record(lab)['LOG'][-1]
@@ -342,6 +355,7 @@ def t3():
     refused(T, '... so a change to it alone is refused', lambda: lab.accept(), "the stem of other/track.py differs from that of code")
     refused(T, 'only a track held is dropped', lambda: lab.accept(drop=[os.path.join(lab.folder, 'none.py')]), 'only a track held')
     open(sound, 'w').write(cur)
+    refused(T, '... and not one named as well', lambda: lab.accept(tracks=[other], drop=[other]), 'other/track.py: only a track held, and not named')
     out = lab.accept(drop=[other])
     e = record(lab)['LOG'][-1]
     open(sound, 'w').write(g6)
@@ -531,9 +545,10 @@ def t4():
     check(T, 'on kind A, which passed that code, the same change from outside the fingerprint stops work when A opens it: the '
              'newest save renders differently on its probe', s['open'] == 'refused: work stops on %s until you decide: 1.3 renders '
           'differently on its probe with the accepted code, which this kind passed: something outside the fingerprint changed' % A, s['open'])
-    s = session(f, None, "tryit('test', lambda: lab.test({'level': 0.21}))\ntryit('play', lambda: str(lab.renderer('1.1')))", env={'TOY_KIND': 'B'})
-    check(T, '... and so does a session that never calls open(): at its first test, and at its first render for a track',
-          s['test'] == s['play'] and 'renders differently on its probe' in s['test'], s)
+    s = session(f, None, "tryit('test', lambda: lab.test({'level': 0.21}))\ntryit('play', lambda: str(lab.renderer('1.1')))\n"
+                         "tryit('stems', lambda: lab.accept(tracks=[%r]))" % trk, env={'TOY_KIND': 'B'})
+    check(T, '... and so does a session that never calls open(): at its first test, its first render for a track, and its first '
+             'record of stems', s['test'] == s['play'] == s['stems'] and 'renders differently on its probe' in s['test'], s)
     r = make(lab, {'level': 0.2})
     check(T, 'kind A carries on', 'card' in r, r['id'])
     open(trk, 'w').write(track('E6'))
@@ -922,6 +937,10 @@ def t8():
     again = lab.ab('1.2', '1.1')
     check(T, 'with the auditions folder emptied, the same A/B again takes no name the log holds', set(again).isdisjoint(log)
           and all(n.endswith(' 2.mp3') for n in again), sorted(again)[0])
+    lab.brief_entry(title='NOVA')
+    files = lab.ab('1.2', '1.1')
+    check(T, '... nor one it holds in another case (the title now NOVA), which Windows and macOS read as the same file',
+          all(n.startswith('Toy - NOVA 1.2') and n.endswith(' 3.mp3') for n in files), sorted(files)[0])
 
 
 def timing():
