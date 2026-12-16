@@ -1,5 +1,5 @@
 """Use when a Lab sound is a lead: one line of notes that may slide into each other. The lead as a Lab kind: its patterns, its
-plan and its measures. It adds no check to the Lab's own (Valid, Clean, Unchanged).
+plan and its measures.
 
 A pattern has one token per 16th: a note's name where it starts (A#5), '-' where it holds, '.' where it rests; '|' marks bars."""
 import numpy as np
@@ -8,7 +8,7 @@ from scipy import signal
 SR = 48000
 NAMES = {n: i for i, n in enumerate('C C# D D# E F F# G G# A A# B'.split())}
 PATTERNS = {'check': 'A#5 - - - - - B5 B5 G#5 C#6 D#5 - . A#4 - -'}    # a long note (its vibrato), a slide up, the same note again,
-CHECKS = {}                                                              # a slide down, a leap up, a leap down, a rest, a new attack
+                                                                         # a slide down, a leap up, a leap down, a rest, a new attack
 
 
 def _slots(pattern):
@@ -36,7 +36,7 @@ def plan(pattern, tempo, loop=True):
         elif x not in '-.':
             notes.append([i, i + 1, 12 * (int(x[-1]) + 1) + NAMES[x[:-1]]])
     hits = [{'at': int(round(a * step * SR)), 't0': a * step, 't1': b * step, 'note': m} for a, b, m in notes]
-    return {'n': int(round(len(s) * step * SR)), 'hits': hits, 'mute': [], 'loop': loop}
+    return {'n': int(round(len(s) * step * SR)), 'hits': hits, 'loop': loop}
 
 
 def _band(y, f, kind):

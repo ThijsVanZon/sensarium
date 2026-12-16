@@ -41,4 +41,10 @@ def render(s, plan, mute):
         y += 0.01
     if fault == 'silent':
         y[:] = 0.0
+    if fault == 'nan':
+        y[0, 0] = np.nan
+    if fault == 'mono':
+        y = y[:, :1]
+    if fault == 'short':
+        y = y[:-1]
     return y

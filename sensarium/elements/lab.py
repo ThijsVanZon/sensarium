@@ -1,6 +1,6 @@
 """Use when a production shapes a synthesised sound: one record per sound, `variants.py`, and the tests, checks, card,
 auditions, search, saves and locks of its variants. A test has no number; only the producer's save gives one. It names no
-kind: the kind module brings patterns, plan, measures and checks. A sound's code is its `sound.py` and its `lib/`, which is
+kind: the kind module brings patterns, plan and measures. A sound's code is its `sound.py` and its `lib/`, which is
 all the fingerprint holds: as it renders, it reads nothing else."""
 import ast
 import contextlib
@@ -64,10 +64,14 @@ def plain(text):
 
 
 def check_brief(B):
-    bad = [k for k in ('artist', 'title') if k in B and not plain(B[k])]
+    """What of a brief goes into file names: its artist, title and pattern names as they are, its level and format by name."""
+    bad = [k for k in ('artist', 'title') if k in B and not plain(B[k])] + ['pattern %r' % k for k in B.get('patterns', {}) if not plain(k)]
     if bad:
         raise Refused('the brief\'s %s: printable text of 1 to 40 bytes, with no / \\ : * ? " < > | , ( ) and no space at its '
                       'ends: it goes into file names' % ' and '.join(bad))
+    for k, ok in (('level', ('loudness', 'peak')), ('format', ('mp3', 'wav', 'both'))):
+        if k in B and B[k] not in ok:
+            raise Refused('the brief\'s %s: one of %s' % (k, ', '.join(ok)))
 
 
 def check_settings(x, at='set'):
@@ -112,8 +116,13 @@ def parse(text):
 
 
 def dump(R):
-    return ('# variants.py: written by lab.py alone; values only\n' + ''.join(
+    """The record's text, refused before anything is written unless it reads back as R: a numpy value or an infinity would not."""
+    text = ('# variants.py: written by lab.py alone; values only\n' + ''.join(
         '%s = %s\n' % (k, pprint.pformat(R[k], width=120, sort_dicts=False)) for k in NAMES)).encode()
+    if parse(text) != R:
+        raise Refused('a value would not read back as it is written (only finite numbers, text, lists, groups and None are kept); '
+                      'nothing is written')
+    return text
 
 
 def extends(big, small):
@@ -131,7 +140,7 @@ def difference(R, C):
 
 
 def clean(y):
-    """Clean, the part every sound has: no overs, no DC, mono below 200 Hz. A kind adds its own."""
+    """Clean: no overs, no DC, mono below 200 Hz."""
     if np.abs(y).max() > 1.0:
         return 'Clean: an over, %.3f at sample %d' % (np.abs(y).max(), int(np.abs(y).max(1).argmax()))
     if np.abs(y.mean(0)).max() > LIMITS['dc']:
@@ -215,7 +224,7 @@ class Lab:
         if machine is None:
             import llvmlite.binding as ll
             machine = '%s %s' % (platform.system(), ll.get_host_cpu_name())
-        self.machine, self.master, self._mods = machine, master or (lambda y: y), {}
+        self.machine, self.master, self._mods, self._probed = machine, master or (lambda y: y), {}, False
 
     # ------------------------------------------------------------------ files, record and its write order
     def _put(self, path, data):                       # the one place that writes; a test cuts it off
@@ -283,12 +292,12 @@ class Lab:
                 files['lib/' + os.path.relpath(os.path.join(root, name), lib).replace(os.sep, '/')] = self._get(os.path.join(root, name))
         return files
 
-    def fingerprint(self, code, lab=None):
-        """Of a code and what renders besides it: this lab.py, or the one at path `lab`, python and LIBS."""
+    def fingerprint(self, code):
+        """Of a code and what renders besides it: this lab.py, python and LIBS."""
         if not _runtime:
             _runtime.append('%s; python %s; %s' % (sha(open(__file__, 'rb').read()), platform.python_version(),
                                                    ', '.join('%s %s' % (m, importlib.metadata.version(m)) for m in LIBS)))
-        h = hashlib.sha256((_runtime[0] if lab is None else sha(self._get(lab)) + _runtime[0][64:]).encode())
+        h = hashlib.sha256(_runtime[0].encode())
         for p in sorted(code):
             h.update(b'\0' + p.encode() + b'\0' + code[p])
         return h.hexdigest()
@@ -327,6 +336,18 @@ class Lab:
             raise Refused('the code is not the accepted code: accept() it or put it back before anything new is made')
         if not self._passed(R):
             raise Refused('%s has not passed the accepted code: open() first' % self.machine)
+        self._probe(R)
+        if len(self._patterns(self.brief(R), self._load(self.accepted(R))[2])) < 2:
+            raise Refused('no pattern after check, which the card, the search and every audition play: give the brief patterns')
+
+    def _probe(self, R):
+        """Once per instance, on a kind that has passed the accepted code: the newest saved variant renders its probe again,
+        which sees a change outside the fingerprint (a system library, the CPU)."""
+        v = next((v for v in reversed(R['VARIANTS']) if 'probe' in (self._digests(R, v) or {})), None)
+        if not self._probed and v and self._render_digests(R, v, self.accepted(R), ['probe']) != {'probe': self._digests(R, v)['probe']}:
+            raise Refused('work stops on %s until you decide: %s renders differently on its probe with the accepted code, '
+                          'which this kind passed: something outside the fingerprint changed' % (self.machine, v))
+        self._probed = True
 
     def _write_code(self, code):
         f = self.fingerprint(code)
@@ -339,6 +360,7 @@ class Lab:
     def new(cls, folder, kind, sound, brief, **kw):
         """A new instance, started clean from its brief; its code is accepted as it is."""
         check_brief(brief)
+        dump({'BRIEF': [brief], 'VARIANTS': {}, 'TRUNK': [], 'RULES': [], 'LOG': []})      # refused before anything is made
         bad = foreign({'sound.py': open(sound, 'rb').read(), 'kind.py': open(kind, 'rb').read()})
         if bad:
             raise Refused('the code imports %s from outside its lib/, the standard library and LIBS, which no fingerprint holds'
@@ -377,10 +399,7 @@ class Lab:
             new.append((now(), 'accepted', {'fp': acc, 'machine': self.machine, 'tracks': stems}))
             done.append('Unchanged passed on %s%s' % (self.machine, self._moved(mine, stems)))
         else:
-            v = next((v for v in reversed(R['VARIANTS']) if 'probe' in (self._digests(R, v) or {})), None)
-            if v and self._render_digests(R, v, acc, ['probe']) != {'probe': self._digests(R, v)['probe']}:
-                raise Refused('work stops on %s until you decide: %s renders differently on its probe with the accepted code, '
-                              'which this kind passed: something outside the fingerprint changed' % (self.machine, v))
+            self._probe(R)
         for v in R['VARIANTS']:
             made = R['VARIANTS'][v]['made']
             if 'digests' in made and self._digests(R, v) is None:
@@ -478,13 +497,14 @@ class Lab:
         return stems, None
 
     def _tracks(self, R):
-        """The tracks held, by path from this folder, from the last acceptance, and each one's newest stem digest on this
-        kind."""
+        """The tracks held, by path from this folder, from the last acceptance, and their stem digests from the last one on
+        this kind: a track dropped since has none."""
         held, mine = {}, {}
         for e in R['LOG']:
             if e[1] == 'accepted' and isinstance(e[2].get('tracks'), dict):
                 held = e[2]['tracks']
-                mine.update({p: x for p, x in held.items() if x} if e[2]['machine'] == self.machine else {})
+                if e[2]['machine'] == self.machine:
+                    mine = {p: x for p, x in held.items() if x}
         return held, mine
 
     def _key(self, track):
@@ -522,9 +542,9 @@ class Lab:
 
     @staticmethod
     def _fn(sound, S):
-        def render(plan, mute=None):
+        def render(plan, mute=()):
             with use(sound.lab_lib):
-                return sound.render(S, plan, plan['mute'] if mute is None else mute)
+                return sound.render(S, plan, mute)
         return render
 
     def renderer(self, v, which='accepted'):
@@ -544,6 +564,7 @@ class Lab:
             return which
         if not self._passed(R):
             raise Refused('%s has not passed the accepted code: open() first' % self.machine)
+        self._probe(R)
         return self.accepted(R)
 
     def _names(self, R):
@@ -556,14 +577,14 @@ class Lab:
             (k, p, True) for k, p in B.get('patterns', {}).items()]
 
     def _check(self, fn, kind, B):
-        """Valid, then the kind's checks, on every digest pattern: (None, (digests, renders)) or (the first failure, None)."""
+        """Valid, then Clean, on every digest pattern: (None, (digests, renders)) or (the first failure, None)."""
         digests, renders = {}, {}
         for name, pat, loop in self._patterns(B, kind):
             p = kind.plan(pat, B['tempo'], loop)
             try:
                 y1 = fn(dict(p, n=p['n'] + SR)) if name == 'check' else fn(p)
                 y2 = fn(p)
-                fail = self._valid(y1, y2, p['n']) or clean(y2) or next((f for c in kind.CHECKS.values() for f in [c(y2, p, fn)] if f), None)
+                fail = self._valid(y1, y2, p['n']) or clean(y2)
             except Exception as e:
                 fail = 'render raised %s: %s' % (type(e).__name__, e)
             if fail:
@@ -582,8 +603,6 @@ class Lab:
                 return 'Valid: samples not finite'
         if len(y2) != n:
             return 'Valid: %d samples, not %d' % (len(y2), n)
-        if not np.abs(y2).max() > 0:
-            return 'Valid: silent'
         if not np.isfinite(lufs(y2)):
             return 'Valid: loudness not finite'
         if not np.array_equal(y1[:n], y2):
@@ -663,12 +682,12 @@ class Lab:
         on, row_set, S, h = self._prepare(R, on, set_ or {}, takes)
         _, sound, kind = self._load(self.accepted(R))
         fail, res = self._check(self._fn(sound, S), kind, self.brief(R))
-        e = self._log_test(R, h, on, row_set, takes, words, fail, res and res[0])
+        e = self._log_test(R, h, on, set_ or {}, row_set, takes, words, fail, res and res[0])
         self._commit(R, base)
         return {'test': h[:7], 'failed': fail} if fail else self._after(e, res)
 
-    def _log_test(self, R, h, on, row_set, takes, words, fail, digests):
-        e = {'hash': h, 'on': on, 'set': row_set, **({'takes': dict(takes)} if takes else {}), 'asked': (now(), words),
+    def _log_test(self, R, h, on, ask, row_set, takes, words, fail, digests):
+        e = {'hash': h, 'on': on, 'ask': ask, 'set': row_set, **({'takes': dict(takes)} if takes else {}), 'asked': (now(), words),
              'brief': len(R['BRIEF']), 'machine': self.machine, **({'failed': fail} if fail else {'digests': digests})}
         R['LOG'].append((now(), 'test', e))
         return e
@@ -697,7 +716,7 @@ class Lab:
                 '[0-9a-f]{7}', seen, re.I) and seen.casefold() not in {n.casefold() for n in self._names(R)}):
             raise Refused('a title is printable text of 1 to 40 bytes, with no / \\ : * ? " < > | , ( ), no numeral, no 7 letters a test '
                           'hash could hold, not a pattern\'s name and no space at its ends: it goes into file names, where numbers are ids\' and Iterations\'')
-        S, h = self._prepare(R, e['on'], e['set'], e.get('takes'))[2:]
+        S, h = self._prepare(R, e['on'], e['ask'], e.get('takes'))[2:]
         if h != e['hash']:
             raise Refused('test %s is not its own recipe any more (a rule or the seed came since): test it again' % e['hash'][:7])
         if self._digest_set(R, S, e['brief'], self.accepted(R), e['digests']) != e['digests']:
@@ -893,7 +912,7 @@ class Lab:
         p = kind.plan(kind.join([x for x, _ in seq]), tempo, loop=False)
         at = lambda k: int(round(16 * k * 15.0 / tempo * SR))
         side = [seq[int(round(h['at'] / (15.0 / tempo * SR))) // 16][1] for h in p['hits']]
-        mute = lambda s: sorted({i for i, x in enumerate(side) if x != s} | set(p['mute']))
+        mute = lambda s: [i for i, x in enumerate(side) if x != s]
         spans = {s: [(at(k), at(k + 1)) for k, (_, x) in enumerate(seq) if x == s] for s in 'AB'}
         return fa(p, mute('A')) + fb(p, mute('B')), spans
 
@@ -944,7 +963,7 @@ class Lab:
             draws.append((value, score))
             best = best if best and best[1] <= score else (value, score)
             if score <= 1:
-                win = self._log_test(R, h, on_, row_set, None, words or 'search: %s = %d' % (key, value), None, res[0])
+                win = self._log_test(R, h, on_, {key: value}, row_set, None, words or 'search: %s = %d' % (key, value), None, res[0])
                 break
         stop = 'met' if win else ('budget spent; best %s = %d, %.3f of the tolerance' % (key, *best) if best else 'no draw could be scored')
         R['LOG'].append((now(), 'search', {'on': on, 'key': key, 'start': start, 'targets': targets, 'budget': budget,
