@@ -224,7 +224,7 @@ class Lab:
         if machine is None:
             import llvmlite.binding as ll
             machine = '%s %s' % (platform.system(), ll.get_host_cpu_name())
-        self.machine, self.master, self._mods, self._probed = machine, master or (lambda y: y), {}, False
+        self.machine, self.master, self._mods, self._probed, self.pin = machine, master or (lambda y: y), {}, False, None
 
     # ------------------------------------------------------------------ files, record and its write order
     def _put(self, path, data):                       # the one place that writes; a test cuts it off
@@ -559,7 +559,9 @@ class Lab:
         return self._load(self._which(R, which))[2]
 
     def _which(self, R, which):
-        """The accepted code only on a machine kind that has passed it (its Unchanged and its tracks' stems run there)."""
+        """The accepted code only on a machine kind that has passed it (its Unchanged and its tracks' stems run there); in a
+        stem's process, the code it checks, whatever is named."""
+        which = self.pin or which
         if which != 'accepted':
             return which
         if not self._passed(R):
@@ -1003,9 +1005,11 @@ class Lab:
         self._put(os.path.join(self.folder, '%s Lab (what is where).md' % B['title']), ('\n'.join(L) + '\n').encode())
 
 
-if __name__ == '__main__' and sys.argv[1] == 'stem':     # a track's stem, in a process of its own
+if __name__ == '__main__' and sys.argv[1] == 'stem':     # a track's stem(lab), in a process of its own
     track, folder, kind, machine, which, out = sys.argv[2:]
     spec = importlib.util.spec_from_file_location('track', track)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    np.save(out, mod.stem(Lab(folder, kind, machine), which))
+    lab = Lab(folder, kind, machine)
+    lab.pin = which                                    # every render in it plays the code it checks, named or not
+    np.save(out, mod.stem(lab))
