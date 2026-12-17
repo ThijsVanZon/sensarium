@@ -490,6 +490,10 @@ def t3():
     print('(a traceback from a track that fails follows)', flush=True)
     refused(T, 'a track whose stem fails as it renders is refused; nothing is written', lambda: lab.accept(tracks=[bad]),
             'a track that fails.py: its stem cannot be rendered')
+    cache = os.path.join(lab.folder, 'a track from a cache.py')
+    open(cache, 'w').write('import numpy as np\n\n\ndef stem(lab):\n    return np.zeros((%d, 2))\n' % len(stem0))
+    refused(T, "... and so is one whose stem renders nothing through a Lab in its own process (a worker's or a cache's), which "
+               "no change would move", lambda: lab.accept(tracks=[cache]), 'a track from a cache.py: its stem cannot be rendered')
     f0 = lab.fingerprint(lab._code('working'))
     shutil.copyfile(L.__file__, os.path.join(WORK, 'lab copy.py'))
     open(os.path.join(WORK, 'lab copy.py'), 'a').write('# a comment\n')
@@ -684,6 +688,9 @@ def t5():
     refused(T, 'a brief and a kind that leave no pattern after check: refused before a test is logged', lambda: bare.test(BASE),
             'no pattern after check')
     check(T, '... and nothing is logged', tests(bare) == [])
+    bare.brief_entry(patterns={'bar': PAT['bar'] + ' C5 - - - - - - -'})
+    refused(T, 'a brief pattern that is not whole bars of 16 slots, by which an A/B gives each hit its side, is refused too',
+            lambda: bare.test(BASE), 'bar: not whole bars of 16 slots')
 
 
 def t6():
@@ -793,7 +800,10 @@ def t6():
     x = make(lab, {'fault': 'long-over'}, on='1.2')['id']
     lab.brief_entry(patterns=dict(PAT2, phrase='C5' + ' -' * 31))
     refused(T, 'an old A that clips only on a new phrase (a note over 2 s)', lambda: lab.ab(x, '1.2'),
-            'A/B %s/1.2 refused: %s, on the brief as it is now, fails Clean: an over' % (x, x), 'on phrase')
+            '%s, on the brief as it is now, fails Clean: an over' % x, 'on phrase')
+    lab.master = lambda y: y * 0.1                       # a master that keeps its true peak under 0 dBTP
+    refused(T, '... nor is it played alone, even where the master hides the over', lambda: lab.alone(x),
+            '%s, on the brief as it is now, fails Clean: an over' % x, 'on phrase')
 
 
 def t7():

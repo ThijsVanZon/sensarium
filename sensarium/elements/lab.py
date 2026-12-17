@@ -221,6 +221,7 @@ def levels(d, spans, delay, level):
 
 class Lab:
     pin = None                                         # in a stem's process, the code it checks (see the end of this file)
+    renders = 0                                        # renders through a Lab in this process: a stem's must make one
 
     def __init__(self, folder, kind, machine=None, master=None):
         self.folder, self.kind_path = folder, os.path.abspath(kind)
@@ -342,8 +343,13 @@ class Lab:
         if not self._passed(R):
             raise Refused('%s has not passed the accepted code: open() first' % self.machine)
         self._probe(R)
-        if len(self._patterns(self.brief(R), self._load(self.accepted(R))[2])) < 2:
+        kind = self._load(self.accepted(R))[2]
+        pats = self._patterns(self.brief(R), kind)[1:]
+        if not pats:
             raise Refused('no pattern after check, which the card, the search and every audition play: give the brief patterns')
+        bad = [n for n, p, _ in pats if any(len(b.split()) != 16 for b in kind.bars(p))]
+        if bad:
+            raise Refused('%s: not whole bars of 16 slots, by which an A/B gives each hit its side' % ', '.join(bad))
 
     def _probe(self, R):
         """Once per instance, on a kind that has passed the accepted code: the newest saved variant renders its probe again,
@@ -553,6 +559,7 @@ class Lab:
     def _fn(sound, S):
         def render(plan, mute=()):
             with use(sound.lab_lib):
+                Lab.renders += 1
                 return sound.render(S, plan, mute)
         return render
 
@@ -823,9 +830,10 @@ class Lab:
         """A saved variant or a test played alone, one file per pattern."""
         R, base = self._begin(base)
         self._ready(R)
-        key, S, _ = self._side(R, x)
+        key, S, k = self._side(R, x)
         _, sound, kind = self._load(self.accepted(R))
         B, files, fn = self.brief(R), {}, self._fn(sound, S)
+        self._now(R, fn, kind, x, k)
         try:
             for name, pat, loop in self._patterns(B, kind)[1:]:
                 y = self.master(fn(kind.plan(pat, B['tempo'], loop)))
@@ -837,6 +845,13 @@ class Lab:
             self._unreported(files)
             raise
         return files
+
+    def _now(self, R, fn, kind, x, k):
+        """T9: a side made under other patterns or another tempo plays only if it passes on the brief as it is now."""
+        B, own = self.brief(R), self.brief(R, k)
+        fail = (own['tempo'], own.get('patterns')) != (B['tempo'], B.get('patterns')) and self._check(fn, kind, B)[0]
+        if fail:
+            raise Refused('%s, on the brief as it is now, fails %s' % (x, fail))
 
     @staticmethod
     def _held(R):
@@ -896,11 +911,7 @@ class Lab:
             key, S, k = self._side(R, x)
             keys.append(key)
             fns.append(self._fn(sound, S))
-            own = self.brief(R, k)
-            if (own['tempo'], own.get('patterns')) != (B['tempo'], B.get('patterns')):
-                fail = self._check(fns[-1], kind, B)[0]
-                if fail:
-                    raise Refused('A/B %s/%s refused: %s, on the brief as it is now, fails %s' % (a, b, x, fail))
+            self._now(R, fns[-1], kind, x, k)
         try:
             for name, pat, loop in self._patterns(B, kind)[1:]:
                 y, spans = self._line(fns[0], fns[1], kind, pat, B['tempo'], name)
@@ -1021,4 +1032,7 @@ if __name__ == '__main__' and sys.argv[1] == 'stem':     # a track's stem(lab), 
     spec = importlib.util.spec_from_file_location('track', track)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    np.save(out, mod.stem(Lab(folder, kind, machine)))
+    y = mod.stem(Lab(folder, kind, machine))
+    if not (Lab.renders or installed.Lab.renders):     # a worker's render or a cache's is never checked
+        sys.exit('%s: its stem rendered nothing through a Lab in its own process' % track)
+    np.save(out, y)
