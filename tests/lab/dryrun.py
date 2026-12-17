@@ -315,8 +315,9 @@ def t3():
     here, L.__file__ = L.__file__, release
     L._runtime.clear()
     try:
-        refused(T, "a new lab.py (a release) that changes what a track plays, and no pattern, is refused: the accepted code runs "
-                   "under the lab.py kept beside it", lambda: lab.accept(), "the stem of track.py differs from that of code")
+        refused(T, "a new lab.py (a release) that changes what a track plays, and no pattern, is refused, in a fresh session too: "
+                   "the accepted code runs under the lab.py kept beside it", lambda: L.Lab(lab.folder, KIND).accept(),
+                "the stem of track.py differs from that of code")
         refused(T, "... and while it is in place, nothing plays the accepted code, a track included", lambda: lab.renderer('1.1'),
                 'is not what runs: lab.py, python or a library differs')
     finally:
@@ -504,6 +505,9 @@ def t3():
     L._runtime.clear()
     check(T, "the fingerprint follows lab.py (and python, LIBS), not sensarium's release",
           f1 != f0 and lab.fingerprint(lab._code('working')) == f0 and identity() not in L._runtime[0], L._runtime[0][:90])
+    s = session(lab.folder, None, "L.__file__ = %r\nL._runtime.clear()\ntryit('accept', lab.accept)" % os.path.join(WORK, 'lab copy.py'))
+    check(T, '... and that release, which moves no sample, is accepted in a fresh session, though every save holds a probe',
+          s['accept'] == 'accepted ' + f1[:7], s['accept'])
 
 
 def t4():
@@ -804,6 +808,16 @@ def t6():
     lab.master = lambda y: y * 0.1                       # a master that keeps its true peak under 0 dBTP
     refused(T, '... nor is it played alone, even where the master hides the over', lambda: lab.alone(x),
             '%s, on the brief as it is now, fails Clean: an over' % x, 'on phrase')
+    lab.brief_entry(patterns={'bar': 'C5' + ' -' * 14 + ' G5 | ' + ' -' * 16})
+    refused(T, "an A/B of a pattern with a note held over a bar line, which would sound in the other side's bar, is refused",
+            lambda: lab.ab('1.1', '1.2'), 'bar: a note held over a bar line')
+    lab.brief_entry(patterns=PAT2)                       # the patterns that old A was made under, again
+    hold = os.path.join(WORK, 'lead with a hold.py')
+    open(hold, 'w').write(open(KIND).read().replace('PATTERNS = {', "PATTERNS = {'hold': 'C5' + ' -' * 31, ", 1))
+    newer = L.Lab(lab.folder, hold, master=lab.master)
+    out = newer.accept()
+    refused(T, '... and a pattern the kind gains (%s), which no digest holds, plays it only if it passes there' % out,
+            lambda: newer.alone(x), '%s, on the brief as it is now, fails Clean: an over' % x, 'on hold')
 
 
 def t7():

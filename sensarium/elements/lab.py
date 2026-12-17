@@ -473,7 +473,7 @@ class Lab:
         if not self._passed(R) or any(self._digests(R, v) is None for v, r in R['VARIANTS'].items() if 'digests' in r['made']):
             raise Refused('open() first: on %s every saved variant holds its digests before code is accepted or a stem recorded'
                           % self.machine)
-        self._probe(R)
+        f == acc and self._probe(R)                    # a new code's Unchanged renders every save's probe itself
         held, mine = self._tracks(R)
         named, drops = {self._key(t): t for t in tracks}, [self._key(t) for t in drop]
         if set(drops) - set(held) or set(drops) & set(named):
@@ -677,9 +677,13 @@ class Lab:
         return next(iter(found.values()))
 
     def _side(self, R, x):
-        """A saved variant by its id, or a test by its hash, to be played: (its key in the log, its settings, its brief entry)."""
-        if x in R['VARIANTS']:
-            return x, self.settings(R, x), R['VARIANTS'][x]['made']['brief']
+        """A saved variant by its id, or a test by its hash, to be played: (its key in the log, its settings, its brief entry, the
+        patterns its digests hold, a copy's from its source)."""
+        V, v = R['VARIANTS'], x
+        while v in V and V[v]['made'].get('copy'):
+            v = V[v]['on']
+        if x in V:
+            return x, self.settings(R, x), V[x]['made']['brief'], set(V[v]['made']['digests'])
         e, fp = self._test(R, x)
         if 'failed' in e:
             raise Refused('a failed test is never played: test %s failed, %s' % (e['hash'][:7], e['failed']))
@@ -688,7 +692,7 @@ class Lab:
                 R, S, e['brief'], self.accepted(R), e['digests']) != e['digests']:
             raise Refused('test %s renders differently %s: test it again' % (e['hash'][:7], 'with the code accepted since it was made'
                           if fp != self.accepted(R) else 'here than on %s, where it was made' % e['machine']))
-        return e['hash'], S, e['brief']
+        return e['hash'], S, e['brief'], set(e['digests'])
 
     def test(self, set_=None, on=None, takes=None, words='', base=None):
         """Build and check a test: no number and no row, one log entry; then its card and its automatic A/Bs. Only save()
@@ -830,10 +834,10 @@ class Lab:
         """A saved variant or a test played alone, one file per pattern."""
         R, base = self._begin(base)
         self._ready(R)
-        key, S, k = self._side(R, x)
+        key, S, k, held = self._side(R, x)
         _, sound, kind = self._load(self.accepted(R))
         B, files, fn = self.brief(R), {}, self._fn(sound, S)
-        self._now(R, fn, kind, x, k)
+        self._now(R, fn, kind, x, k, held)
         try:
             for name, pat, loop in self._patterns(B, kind)[1:]:
                 y = self.master(fn(kind.plan(pat, B['tempo'], loop)))
@@ -846,10 +850,12 @@ class Lab:
             raise
         return files
 
-    def _now(self, R, fn, kind, x, k):
-        """T9: a side made under other patterns or another tempo plays only if it passes on the brief as it is now."""
+    def _now(self, R, fn, kind, x, k, held):
+        """T9: a side made under other patterns or another tempo, or that a pattern its digests do not hold now plays (a kind's
+        new one), plays only if it passes on the brief as it is now."""
         B, own = self.brief(R), self.brief(R, k)
-        fail = (own['tempo'], own.get('patterns')) != (B['tempo'], B.get('patterns')) and self._check(fn, kind, B)[0]
+        fail = ((own['tempo'], own.get('patterns')) != (B['tempo'], B.get('patterns')) or {n for n, _, _ in self._patterns(B, kind)} - held
+                ) and self._check(fn, kind, B)[0]
         if fail:
             raise Refused('%s, on the brief as it is now, fails %s' % (x, fail))
 
@@ -908,10 +914,10 @@ class Lab:
         _, sound, kind = self._load(self.accepted(R))
         B, files, keys, fns = self.brief(R), {}, [], []
         for x in (a, b):
-            key, S, k = self._side(R, x)
+            key, S, k, held = self._side(R, x)
             keys.append(key)
             fns.append(self._fn(sound, S))
-            self._now(R, fns[-1], kind, x, k)
+            self._now(R, fns[-1], kind, x, k, held)
         try:
             for name, pat, loop in self._patterns(B, kind)[1:]:
                 y, spans = self._line(fns[0], fns[1], kind, pat, B['tempo'], name)
@@ -933,7 +939,10 @@ class Lab:
             (bars[k % len(bars)], side) for k in range(4) for side in 'AB']
         p = kind.plan(kind.join([x for x, _ in seq]), tempo, loop=False)
         at = lambda k: int(round(16 * k * 15.0 / tempo * SR))
-        side = [seq[int(round(h['at'] / (15.0 / tempo * SR))) // 16][1] for h in p['hits']]
+        bars_of = [(int(round(h['t0'] * tempo / 15.0)) // 16, (int(round(h['t1'] * tempo / 15.0)) - 1) // 16) for h in p['hits']]
+        side = [seq[a][1] for a, _ in bars_of]
+        if any({x for _, x in seq[a:b + 1]} != {s} for (a, b), s in zip(bars_of, side)):
+            raise Refused("%s: a note held over a bar line would sound in the other side's bar: start that bar on a note or a rest" % name)
         mute = lambda s: [i for i, x in enumerate(side) if x != s]
         spans = {s: [(at(k), at(k + 1)) for k, (_, x) in enumerate(seq) if x == s] for s in 'AB'}
         return fa(p, mute('A')) + fb(p, mute('B')), spans
