@@ -242,16 +242,17 @@ class Lab:
         except FileNotFoundError:
             return b''
 
-    def _read(self):
-        """The record, recovered from a cut-off write; an edit made outside lab.py is refused by name."""
+    def _read(self, repair=True):
+        """The record, recovered from a cut-off write, which only a writer repairs (a track's render only reads: a second
+        writer would race the first); an edit made outside lab.py is refused by name."""
         r, c = self._get(self.rec), self._get(self.copy)
         R, C = parse(r), parse(c)
         if R is None and C is None:
             raise Refused('neither the record nor its copy holds the five structures')
         if C is None:                                  # cut off before the record was touched
-            self._put(self.copy, r)
+            repair and self._put(self.copy, r)
         elif R is None or R != C and extends(C, R):    # cut off after the copy: complete the record from it
-            self._put(self.rec, c)
+            repair and self._put(self.rec, c)
             R, r = C, c
         elif R != C:
             raise Refused('%s differs from the accepted copy: an edit made outside lab.py; restore() puts the copy back'
@@ -555,21 +556,21 @@ class Lab:
                 return sound.render(S, plan, mute)
         return render
 
-    def renderer(self, v, which='accepted'):
-        """What a track plays: variant v's render function, from the accepted code unless named otherwise."""
-        R = self._read()[0]
+    def renderer(self, v):
+        """What a track plays: variant v's render function, from the accepted code (in a stem's process, the code it checks)."""
+        R = self._read(repair=False)[0]
         if v not in R['VARIANTS']:
             raise Refused('%s: only a saved variant is put in a track' % v)
-        return self._fn(self._load(self._which(R, which))[1], self.settings(R, v))
+        return self._fn(self._load(self._which(R))[1], self.settings(R, v))
 
-    def kind(self, which='accepted'):
-        R = self._read()[0]
-        return self._load(self._which(R, which))[2]
+    def kind(self):
+        R = self._read(repair=False)[0]
+        return self._load(self._which(R))[2]
 
-    def _which(self, R, which):
-        """The accepted code only on a machine kind that has passed it (its Unchanged and its tracks' stems run there); in a
-        stem's process, the code it checks, whatever is named."""
-        which = self.pin or which
+    def _which(self, R):
+        """In a stem's process, the code it checks; otherwise the accepted code, only on a machine kind that has passed it (its
+        Unchanged and its tracks' stems run there)."""
+        which = self.pin or 'accepted'
         if which != 'accepted':
             return which
         if not self._passed(R):

@@ -230,6 +230,9 @@ def t2():
     cut(lab, lab.rec)                                                        # copy written, record not
     attempt(lambda: lab.verdict('1.2', 'kept through a cut'))
     stale = open(lab.rec, 'rb').read() != open(lab.copy, 'rb').read()
+    L.Lab(lab.folder, KIND).kind()
+    check(T, "a track's render, which only reads, completes no write it finds cut off (a second writer would race the first)",
+          open(lab.rec, 'rb').read() != open(lab.copy, 'rb').read())
     L.Lab(lab.folder, KIND).revision()
     check(T, 'a write cut off after the copy is completed from it on the next run', stale and same(lab) and
           record(lab)['LOG'][-1][3] == 'kept through a cut')
@@ -237,7 +240,9 @@ def t2():
     before = open(lab.rec, 'rb').read()
     cut(lab, lab.copy, lambda d: d[:len(d) // 2])                            # the copy half written
     attempt(lambda: lab.verdict('1.2', 'never reported'))
-    half = L.parse(open(lab.copy, 'rb').read()) is None
+    half, torn = L.parse(open(lab.copy, 'rb').read()) is None, open(lab.copy, 'rb').read()
+    L.Lab(lab.folder, KIND).renderer('1.2')
+    check(T, '... nor undoes one: a copy it finds half written (mid-write, to it) is left to the writer', open(lab.copy, 'rb').read() == torn)
     L.Lab(lab.folder, KIND).revision()
     check(T, 'a write cut off inside the copy is undone from the record (it was never reported)', half and same(lab) and
           open(lab.rec, 'rb').read() == before)
@@ -391,9 +396,10 @@ def t3():
     check(T, "... and still after the locks, the copy's source too", unchanged(lab) == 'Unchanged: 1.1 differs on bar, phrase', unchanged(lab))
 
     lib = os.path.join(lab.folder, 'lib')
-    os.makedirs(lib)
+    os.makedirs(os.path.join(lib, 'toyns'))                                  # toyns: a namespace package, which has no __file__
     open(os.path.join(lib, 'toylib.py'), 'w').write('G = 1.0\n')
-    open(sound, 'w').write(cur.replace(END, '    y = y * __import__("toylib").G             # imported as it renders\n' + END))
+    open(os.path.join(lib, 'toyns', 'g.py'), 'w').write('G = 1.0\n')
+    open(sound, 'w').write(cur.replace(END, '    y = y * __import__("toylib").G * __import__("toyns.g").g.G   # imported as it renders\n' + END))
     out = lab.accept()
     open(os.path.join(lib, 'toylib.py'), 'w').write('G = 0.5\n')
     refused(T, "a change to the sound's lib/, made in the session that accepted the lib (%s), is seen by Unchanged" % out,
@@ -404,7 +410,7 @@ def t3():
           L.digest(y) == R['VARIANTS']['1.1']['made']['digests']['bar'])
     acc_dir = os.path.join(os.path.abspath(lab.folder), 'accepted')
     check(T, "... and once it has rendered, its lib/ is off sys.path and its modules out of sys.modules, for no other code to find",
-          not [p for p in sys.path if p.startswith(acc_dir)] and 'toylib' not in sys.modules)
+          not [p for p in sys.path if p.startswith(acc_dir)] and not {'toylib', 'toyns', 'toyns.g'} & set(sys.modules))
     pyc = importlib.util.cache_from_source(os.path.join(lab._dir(lab.fingerprint(lab._code('working'))), 'lib', 'toylib.py'))
     with tempfile.TemporaryDirectory() as d:
         builtins.open(os.path.join(d, 'toylib.py'), 'w').write('G = 1.0\n')
@@ -527,12 +533,14 @@ def t4():
     open(sound, 'w').write('import os\n' + orig.replace(AT, AT + "    if os.environ.get('TOY_KIND') == 'B' and h['note'] == 86:\n        x *= 0.5\n"))
     out = lab.accept()
     s = session(f, B, "tryit('play', lambda: str(lab.renderer('1.1')))\ntryit('open', lab.open)\n"
-                      "tryit('again', lambda: str(lab.renderer('1.1')))", env={'TOY_KIND': 'B'})
+                      "tryit('again', lambda: str(lab.renderer('1.1')))\ntry:\n    out['named'] = str(lab.renderer('1.1', "
+                      "lab.accepted(lab._read()[0])))\nexcept TypeError:\n    out['named'] = 'no code can be named'", env={'TOY_KIND': 'B'})
     check(T, "a track held from kind A, with no digest on B; a change accepted on A (%s) that moves it only on B stops work on B "
              "when B opens it: its stem against the one the code B last passed renders" % out, s['open'].startswith(
               'refused: work stops on %s until you decide: the stem of track.py differs from that of code' % B), s['open'])
     check(T, '... and nothing on B plays the accepted code, a track included, before B opens it or after it stops',
           s['play'] == s['again'] == 'refused: %s has not passed the accepted code: open() first' % B, s['play'])
+    check(T, '... nor by naming it: a track names no code', s['named'] == 'no code can be named', s['named'])
 
     open(sound, 'w').write('import os\n' + orig.replace(END, "    if os.environ.get('TOY_KIND') == 'B':\n        y = y * (1 + 1e-12)\n" + END))
     out = lab.accept()
@@ -863,7 +871,8 @@ def t8():
                         ('that holds an id', 'Nova 3.4'), ('that holds a test', 'test 5ed25b1'), ('in another case', 'nova 2'),
                         ('with a full-width digit', 'Nova \uff13'), ('with a superscript digit', 'Nova \u00b2'),
                         ('with an Arabic-Indic digit', 'Nova \u0663'), ('with full-width hex letters', 'test \uff44\uff45\uff41\uff44\uff42\uff45\uff45'),
-                        ('with a Roman numeral', 'Nova \u2162'), ('with a Chinese numeral', 'Nova \u4e09'), ('that is a pattern name', 'Phrase')):
+                        ('with a Roman numeral', 'Nova \u2162'), ('with a Chinese numeral', 'Nova \u4e09'), ('that is a pattern name', 'Phrase'),
+                        ('with a full-width slash', 'Bright\uff0fRoom')):
         refused(T, 'a title ' + what, lambda: lab.save(t2['test'], title), 'a title is printable text of 1 to 40 bytes')
     v2 = lab.save(t2['test'].upper())
     check(T, 'a save without a title is the id alone (and a test is named in either case)', v2 == '1.3' and
