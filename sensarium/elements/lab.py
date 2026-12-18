@@ -261,8 +261,8 @@ class Lab:
             repair and self._put(self.rec, c)
             R, r = C, c
         elif R != C:
-            raise Refused('%s differs from the accepted copy: an edit made outside lab.py; restore() puts the copy back'
-                          % difference(R, C))
+            raise Refused('%s differs from the accepted copy: an edit made outside lab.py; restore() puts the copy back and keeps '
+                          'this record beside it' % difference(R, C))
         return R, sha(r)
 
     def _begin(self, base=None):
@@ -286,6 +286,8 @@ class Lab:
         return self._read()[1]
 
     def restore(self):
+        r = self._get(self.rec)
+        self._put('%s.%s' % (self.rec, sha(r)[:7]), r)
         self._put(self.rec, self._get(self.copy))
 
     # ------------------------------------------------------------------ code, fingerprint and acceptance
@@ -384,6 +386,8 @@ class Lab:
         if bad:
             raise Refused('the code imports %s from outside its lib/, the standard library and LIBS, which no fingerprint holds'
                           % ', '.join(bad))
+        if os.path.exists(os.path.join(folder, 'variants.py')):
+            raise Refused('%s holds a record already: a new sound is a new folder; nothing is made' % folder)
         os.makedirs(os.path.join(folder, 'accepted'))
         with open(sound, 'rb') as a, open(os.path.join(folder, 'sound.py'), 'wb') as b:
             b.write(a.read())
@@ -1041,6 +1045,7 @@ class Lab:
 
 if __name__ == '__main__' and sys.argv[1] == 'stem':     # a track's stem(lab), in a process of its own
     track, folder, kind, machine, which, out = sys.argv[2:]
+    sys.path[0] = os.path.dirname(os.path.abspath(track))   # the track imports as its own run does, not from this file's folder
     from sensarium.elements import lab as installed
     Lab.pin = installed.Lab.pin = which                # every Lab in it plays the code it checks, the track's own included
     spec = importlib.util.spec_from_file_location('track', track)
