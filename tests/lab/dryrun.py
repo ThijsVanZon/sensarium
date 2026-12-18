@@ -458,15 +458,12 @@ def t3():
         open(sound, 'w').write(line + '\n' + keep)
         refused(T, 'code that imports from outside its lib/, the standard library and LIBS is not accepted: ' + how, lambda: lab.accept(),
                 'imports %s from outside' % ('a name computed as it runs' if 'computed' in how else 'sensarium'))
-    open(sound, 'w').write('import toyhelp  # noqa\n' + keep)
-    with tempfile.TemporaryDirectory() as d:
-        builtins.open(os.path.join(d, 'toyhelp.py'), 'w').write('import sensarium.core.master  # noqa\n')
-        py_compile.compile(os.path.join(d, 'toyhelp.py'), os.path.join(lib, 'toyhelp.pyc'))
-    for f in ('toyhelp.pyc', 'toyhelp.pyd'):
-        f == 'toyhelp.pyd' and os.replace(os.path.join(lib, 'toyhelp.pyc'), os.path.join(lib, f))
-        refused(T, '... nor code whose lib/ holds %s, which Python imports (on one OS or another), though what it imports cannot be '
-                   'read' % f, lambda: lab.accept(), 'lib/%s: Python imports it' % f)
-    os.remove(os.path.join(lib, 'toyhelp.pyd'))
+    open(sound, 'w').write(keep)
+    for f in ('toyhelp.pyc', 'toyhelp.pyd', 'toyhelp.PY'):
+        open(os.path.join(lib, 'toyns', f), 'w').write('import sensarium.core.master  # noqa\n')
+        refused(T, '... nor code whose lib/ holds %s in a folder, which Python imports (on one OS or another), though what it imports '
+                   'cannot be read' % f, lambda: lab.accept(), 'lib/toyns/%s: Python imports it' % f)
+        os.remove(os.path.join(lib, 'toyns', f))
     open(sound, 'w').write('import sensarium.core.master  # noqa\n' + keep)
     open(os.path.join(lib, 'sensarium.txt'), 'w').write('not a module\n')
     refused(T, "... nor code that imports sensarium beside a file in lib/ that is named so but is not a module",
