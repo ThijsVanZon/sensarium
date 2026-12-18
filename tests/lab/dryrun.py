@@ -458,6 +458,13 @@ def t3():
         open(sound, 'w').write(line + '\n' + keep)
         refused(T, 'code that imports from outside its lib/, the standard library and LIBS is not accepted: ' + how, lambda: lab.accept(),
                 'imports %s from outside' % ('a name computed as it runs' if 'computed' in how else 'sensarium'))
+    open(sound, 'w').write('import toyhelp  # noqa\n' + keep)
+    with tempfile.TemporaryDirectory() as d:
+        builtins.open(os.path.join(d, 'toyhelp.py'), 'w').write('import sensarium.core.master  # noqa\n')
+        py_compile.compile(os.path.join(d, 'toyhelp.py'), os.path.join(lib, 'toyhelp.pyc'))
+    refused(T, '... nor code whose lib/ holds bytecode, which Python imports, though what it imports cannot be read',
+            lambda: lab.accept(), 'lib/toyhelp.pyc (not a .py file')
+    os.remove(os.path.join(lib, 'toyhelp.pyc'))
     refused(T, 'only a saved variant plays in a track', lambda: lab.renderer('9.9'), '9.9: only a saved variant is put in a track')
     open(sound, 'w').write(keep + '\ndef (\n')
     refused(T, 'code that does not parse is refused, not a crash', lambda: lab.accept(), 'sound.py does not parse')
