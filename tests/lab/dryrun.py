@@ -183,8 +183,10 @@ def t1():
     refused(T, '... nor from a brief without a title, which the Lab reads', lambda: instance('1 no title', {k: v for k, v in BRIEF.items()
                                                                                                          if k != 'title'}), 'the brief has no title')
     check(T, '... and nothing is made', not os.path.exists(os.path.join(WORK, '1 no title')))
-    err = attempt(lambda: L.Lab.new(lab.folder, KIND, TOY, BRIEF))
-    check(T, 'a new instance in a folder that holds one is refused, and its record is as it was', err and open(lab.rec, 'rb').read() == keep, err)
+    refused(T, 'a new instance in a folder that holds one is refused', lambda: L.Lab.new(lab.folder, KIND, TOY, BRIEF), 'holds a record already')
+    shutil.rmtree(os.path.join(lab.folder, 'accepted'))
+    refused(T, '... even with its accepted/ gone', lambda: L.Lab.new(lab.folder, KIND, TOY, BRIEF), 'holds a record already')
+    check(T, '... and its record is as it was', open(lab.rec, 'rb').read() == keep)
 
 
 def t2():
@@ -209,6 +211,15 @@ def t2():
         refused(T, what + ', changed outside lab.py', lab.revision, name, 'an edit made outside lab.py')
         lab.restore()
         check(T, what + ', restored from the copy', open(lab.rec, 'rb').read() == keep and same(lab))
+    behind = open(lab.copy, 'rb').read()
+    lab.verdict('1.1', 'kept by restore')
+    held = open(lab.rec, 'rb').read()
+    open(lab.copy, 'wb').write(behind)                                       # the copy one write behind: a backup of accepted/ put back
+    refused(T, 'a copy one write behind the record is refused too', lab.revision, 'LOG entry', 'an edit made outside lab.py')
+    lab.restore()
+    kept = lab.rec + '.' + L.sha(held)[:7]
+    check(T, '... and restore() keeps the record it replaces beside it, so no entry is lost', same(lab) and os.path.isfile(kept)
+          and open(kept, 'rb').read() == held, os.path.basename(kept))
 
     keep = open(lab.rec, 'rb').read()
     lab._put = lambda p, data: None
@@ -459,7 +470,7 @@ def t3():
         refused(T, 'code that imports from outside its lib/, the standard library and LIBS is not accepted: ' + how, lambda: lab.accept(),
                 'imports %s from outside' % ('a name computed as it runs' if 'computed' in how else 'sensarium'))
     open(sound, 'w').write(keep)
-    for f in ('toyhelp.pyc', 'toyhelp.pyd', 'toyhelp.PY'):
+    for f in ('toyhelp.pyc', 'toyhelp.pyd', 'toyhelp.PY', 'toyhelp.so', 'toyhelp.pyw'):
         open(os.path.join(lib, 'toyns', f), 'w').write('import sensarium.core.master  # noqa\n')
         refused(T, '... nor code whose lib/ holds %s in a folder, which Python imports (on one OS or another), though what it imports '
                    'cannot be read' % f, lambda: lab.accept(), 'lib/toyns/%s: Python imports it' % f)
@@ -506,6 +517,15 @@ def t3():
     open(cache, 'w').write('import numpy as np\n\n\ndef stem(lab):\n    return np.zeros((%d, 2))\n' % len(stem0))
     refused(T, "... and so is one whose stem renders nothing through a Lab in its own process (a worker's or a cache's), which "
                "no change would move", lambda: lab.accept(tracks=[cache]), 'a track from a cache.py: its stem cannot be rendered')
+    beside = os.path.join(lab.folder, 'production 2', 'track.py')
+    os.makedirs(os.path.dirname(beside))
+    open(os.path.join(os.path.dirname(beside), 'kick.py'), 'w').write("NOTE = 'D6'\n")     # named as sensarium/elements' own kick.py
+    open(beside, 'w').write('import kick\n' + open(TRACK).read().replace("NOTE = 'D6'", 'NOTE = kick.NOTE'))
+    lab.accept(tracks=[beside])
+    check(T, "a track that imports the module beside it, as a production's does, has its stem rendered with that module, even one "
+             "named as sensarium's own", lab._tracks(record(lab))[1]['production 2/track.py'] == L.digest(lab._stem(TRACK, lab.accepted(
+                 record(lab)))))
+    lab.accept(drop=[beside])
     f0 = lab.fingerprint(lab._code('working'))
     shutil.copyfile(L.__file__, os.path.join(WORK, 'lab copy.py'))
     open(os.path.join(WORK, 'lab copy.py'), 'a').write('# a comment\n')
