@@ -462,9 +462,16 @@ def t3():
     with tempfile.TemporaryDirectory() as d:
         builtins.open(os.path.join(d, 'toyhelp.py'), 'w').write('import sensarium.core.master  # noqa\n')
         py_compile.compile(os.path.join(d, 'toyhelp.py'), os.path.join(lib, 'toyhelp.pyc'))
-    refused(T, '... nor code whose lib/ holds bytecode, which Python imports, though what it imports cannot be read',
-            lambda: lab.accept(), 'lib/toyhelp.pyc (not a .py file')
-    os.remove(os.path.join(lib, 'toyhelp.pyc'))
+    for f in ('toyhelp.pyc', 'toyhelp.pyd'):
+        f == 'toyhelp.pyd' and os.replace(os.path.join(lib, 'toyhelp.pyc'), os.path.join(lib, f))
+        refused(T, '... nor code whose lib/ holds %s, which Python imports (on one OS or another), though what it imports cannot be '
+                   'read' % f, lambda: lab.accept(), 'lib/%s: Python imports it' % f)
+    os.remove(os.path.join(lib, 'toyhelp.pyd'))
+    open(sound, 'w').write('import sensarium.core.master  # noqa\n' + keep)
+    open(os.path.join(lib, 'sensarium.txt'), 'w').write('not a module\n')
+    refused(T, "... nor code that imports sensarium beside a file in lib/ that is named so but is not a module",
+            lambda: lab.accept(), 'imports sensarium from outside')
+    os.remove(os.path.join(lib, 'sensarium.txt'))
     refused(T, 'only a saved variant plays in a track', lambda: lab.renderer('9.9'), '9.9: only a saved variant is put in a track')
     open(sound, 'w').write(keep + '\ndef (\n')
     refused(T, 'code that does not parse is refused, not a crash', lambda: lab.accept(), 'sound.py does not parse')

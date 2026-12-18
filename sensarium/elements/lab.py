@@ -6,7 +6,6 @@ import ast
 import contextlib
 import datetime
 import hashlib
-import importlib.machinery
 import importlib.metadata
 import importlib.util
 import json
@@ -195,13 +194,15 @@ def use(lib):
 
 def foreign(code):
     """What a code imports from outside its lib/, the standard library and LIBS, which no fingerprint holds: import
-    statements, and __import__ or import_module calls (by a name written out; one computed as it runs is refused). A file in
-    lib/ that Python imports but that is not .py (bytecode, an extension) is refused, as what it imports cannot be read."""
-    ok = set(sys.stdlib_module_names) | set(LIBS) | {p[4:].split('/')[0].split('.')[0] for p in code if p.startswith('lib/')}
+    statements, and __import__ or import_module calls (by a name written out; one computed as it runs is refused). Only a
+    .py file or a folder in lib/ names a module there. A file in lib/ that Python imports but that is not .py (bytecode, an
+    extension, on any OS) is refused, as what it imports cannot be read."""
+    ok = set(sys.stdlib_module_names) | set(LIBS) | {p[4:].split('/')[0].removesuffix('.py') for p in code
+                                                     if p.startswith('lib/') and (p.endswith('.py') or '/' in p[4:])}
     found = set()
     for p, b in code.items():
-        if p.startswith('lib/') and p.endswith(tuple(set(importlib.machinery.all_suffixes()) - {'.py'})):
-            found.add('%s (not a .py file: what it imports cannot be read)' % p)
+        if p.startswith('lib/') and p.endswith(('.pyc', '.pyw', '.pyd', '.so')):
+            raise Refused('%s: Python imports it, but what it imports cannot be read: keep its source as .py; nothing is written' % p)
         try:
             tree = ast.parse(b) if p.endswith('.py') else None
         except SyntaxError as x:
